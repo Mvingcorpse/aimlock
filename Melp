@@ -1017,7 +1017,7 @@ local function startAutoSkillsLoop()
     if autoSkillsRunning then return end
     autoSkillsRunning = true
     task.spawn(function()
-        local keys = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V, Enum.KeyCode.F }
+        local keys = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V }
         local ki = 0
         while autoSkillsOn and loaded do
             ki = ki + 1
