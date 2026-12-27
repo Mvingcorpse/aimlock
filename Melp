@@ -397,11 +397,7 @@ local function scanAimTarget()
     local function collectPlayers()
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LP and p.Character and not isSelfModel(p.Character) then
-                local team = getTeam(p)
-                local sameTeam = (myTeam ~= "?" and team ~= "?" and team == myTeam)
-                if not sameTeam then
-                    consider(p.Character, true, p)
-                end
+                consider(p.Character, true, p)
             end
         end
     end
@@ -566,13 +562,7 @@ local function resolveSilentTarget()
             local isP = hp ~= nil
             local typeOk = (isP and (aimTargetMode == "Player" or aimTargetMode == "Both"))
                 or (not isP and (aimTargetMode == "Mob" or aimTargetMode == "Both"))
-            local teamOk = true
-            if isP and hp then
-                local mt = getTeam(LP)
-                local tt = getTeam(hp)
-                if mt ~= "?" and tt ~= "?" and mt == tt then teamOk = false end
-            end
-            if typeOk and teamOk then
+            if typeOk then
                 local synthetic = {
                     model = hovered,
                     part = hovered:FindFirstChild("Head") or hovered:FindFirstChild("HumanoidRootPart"),
@@ -983,7 +973,7 @@ end
 -- ---------- ESP ----------
 local function clearESP()
     for model, entry in pairs(espTracked) do
-        if entry.highlight then pcall(function() entry.highlight:Destroy() end) end
+        if entry.box then pcall(function() entry.box:Destroy() end) end
         if entry.gui then pcall(function() entry.gui:Destroy() end) end
         espTracked[model] = nil
     end
@@ -992,21 +982,20 @@ end
 local function ensureESP(model, hrp, color, isPlayer, playerObj)
     if not model then return end
     local entry = espTracked[model]
-    if not entry or not entry.highlight or not entry.highlight.Parent then
+    if not entry or not entry.box or not entry.box.Parent then
         if entry and entry.gui then pcall(function() entry.gui:Destroy() end) end
-        local hl = Instance.new("Highlight")
-        hl.Name = "BFCloneESP"
-        hl.FillColor = color
-        hl.FillTransparency = 0.5
-        hl.OutlineColor = color
-        hl.OutlineTransparency = 0
-        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        hl.Parent = model
-        entry = { highlight = hl, model = model, gui = nil, label = nil }
+        local box = Instance.new("BoxHandleAdornment")
+        box.Name = "BFCloneESPBox"
+        box.Adornee = hrp or model
+        box.Size = Vector3.new(4, 6, 4)
+        box.Color3 = color
+        box.Transparency = 0.35
+        box.AlwaysOnTop = true
+        box.Parent = model
+        entry = { box = box, model = model, gui = nil, label = nil }
         espTracked[model] = entry
     else
-        entry.highlight.FillColor = color
-        entry.highlight.OutlineColor = color
+        entry.box.Color3 = color
     end
 
     if showESPLabels and hrp then
@@ -1124,7 +1113,7 @@ local function updateESP()
     for _, model in ipairs(dead) do
         local entry = espTracked[model]
         if entry then
-            if entry.highlight then pcall(function() entry.highlight:Destroy() end) end
+            if entry.box then pcall(function() entry.box:Destroy() end) end
             if entry.gui then pcall(function() entry.gui:Destroy() end) end
         end
         espTracked[model] = nil
@@ -4054,7 +4043,7 @@ local aimbotToggle = aimSec:toggle({name = "Aimbot (Camera Lock)", flag = "aimbo
     aimbotOn = state
     if not state then aimTargetModel = nil end
 end})
-aimSec:keybind({name = "Aimbot Keybind", flag = "aimbot_key", key = Enum.UserInputType.MouseButton2, mode = "Hold", callback = function(state)
+aimSec:keybind({name = "Aimbot Keybind", flag = "aimbot_key", key = Enum.UserInputType.MouseButton2, mode = "Toggle", callback = function(state)
     aimbotOn = state
     if not state then aimTargetModel = nil end
     if aimbotToggle and aimbotToggle.set then aimbotToggle.set(state) end
@@ -4164,7 +4153,7 @@ end})
 local espTab = window:tab({name = "ESP"})
 local ecol = espTab:column({})
 local espSec = ecol:section({name = "ESP"})
-espSec:toggle({name = "Player ESP (Highlight + ป้ายชื่อ)", flag = "esp_player", callback = function(state)
+espSec:toggle({name = "Player ESP (Box + ป้ายชื่อ)", flag = "esp_player", callback = function(state)
     playerESP = state
     if not state and not enemyESP then clearESP() end
 end})
