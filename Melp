@@ -53,9 +53,6 @@ local conns = {}
 local savedCollide = {}
 local savedLighting = nil
 local espTracked = {}
-local hitboxExpandOn = false
-local hitboxSize = 15
-local hitboxTracked = {}
 
 -- ตัวแปร label ของแต่ละหน้า (ประกาศก่อนฟังก์ชันแกนกลาง)
 local macroStatus = nil
@@ -236,6 +233,9 @@ local silentAimMode = "FOV"
 local silentAimHeight = 0
 local silentRayHookOn = true
 local silentRemoteHookOn = false
+local spoofOnAttackOnly = true
+local spoofWindow = 0.25
+local lastAttackAt = 0
 local silentPredictOn = false
 local silentPredictAmount = 0.15
 local silentOldNamecallMain = nil
@@ -701,7 +701,53 @@ local function isForeignCall()
     return true
 end
 
+-- spoof เฉพาะตอนกำลังตี (M1 / Z / X / C / V) — ท่าเคลื่อนที่อย่าง Q/R/F จะได้ใช้เมาส์จริง
+local ATTACK_KEYS = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V }
+local attackCache = { at = 0, active = false }
+local function isAttackActive()
+    if not spoofOnAttackOnly then return true end
+    local now = os.clock()
+    if now - lastAttackAt <= spoofWindow then return true end
+    if now - attackCache.at < 0.05 then return attackCache.active end
+    attackCache.at = now
+    local active = false
+    local okU, uis = pcall(function() return game:GetService("UserInputService") end)
+    if okU and uis then
+        for _, k in ipairs(ATTACK_KEYS) do
+            local okK, down = pcall(function() return uis:IsKeyDown(k) end)
+            if okK and down then active = true break end
+        end
+        if not active then
+            local okM, down = pcall(function() return uis:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) end)
+            if okM and down then active = true end
+        end
+    end
+    if active then lastAttackAt = now end
+    attackCache.active = active
+    return active
+end
+
+local attackInputConn = nil
+local function startAttackWatcher()
+    if attackInputConn then return end
+    local okU, uis = pcall(function() return game:GetService("UserInputService") end)
+    if not okU or not uis then return end
+    attackInputConn = uis.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            lastAttackAt = os.clock()
+            return
+        end
+        for _, k in ipairs(ATTACK_KEYS) do
+            if input.KeyCode == k then
+                lastAttackAt = os.clock()
+                return
+            end
+        end
+    end)
+end
+
 local function installSilentHook()
+    startAttackWatcher()
     if silentHookInstalled then return true end
     if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return false end
     local okMouse, mouse = pcall(function() return LP:GetMouse() end)
@@ -712,7 +758,7 @@ local function installSilentHook()
     local oldNamecall
     local okN, resN = pcall(function()
         return hookmetamethod(game, "__namecall", function(self, ...)
-            if silentAimOn and isForeignCall() then
+            if silentAimOn and isForeignCall() and isAttackActive() then
                 local method = getnamecallmethod()
                 if (method == "ScreenPointToRay" or method == "ViewportPointToRay") and silentRayHookOn then
                     if typeof(self) == "Instance" and self:IsA("Camera") then
@@ -780,7 +826,7 @@ local function installSilentHook()
     local old
     local ok, resultOld = pcall(function()
         return hookmetamethod(game, "__index", function(self, key)
-            if silentAimOn and (self == silentMouse or typeof(self) == "Mouse")
+            if silentAimOn and isAttackActive() and (self == silentMouse or typeof(self) == "Mouse")
                 and (key == "Target" or key == "Hit" or key == "X" or key == "Y" or key == "UnitRay") then
                 local okR, target = pcall(resolveSilentTarget)
                 if okR and target then
@@ -1231,74 +1277,6 @@ local function updateESP()
     end
 end
 
-
-local function restoreHitboxPart(part)
-    local orig = hitboxTracked[part]
-    if not orig then return end
-    if part and part.Parent then
-        pcall(function()
-            part.Size = orig.size
-            part.CanCollide = orig.canCollide
-            part.Massless = orig.massless
-        end)
-    end
-    hitboxTracked[part] = nil
-end
-
-local function restoreAllHitbox()
-    local parts = {}
-    for part in pairs(hitboxTracked) do parts[#parts + 1] = part end
-    for _, part in ipairs(parts) do restoreHitboxPart(part) end
-end
-
-local function expandHitboxPart(part)
-    if not part or not part.Parent then return end
-    if LP.Character and part:IsDescendantOf(LP.Character) then return end
-    if not hitboxTracked[part] then
-        hitboxTracked[part] = { size = part.Size, canCollide = part.CanCollide, massless = part.Massless }
-    end
-    local s = math.clamp(hitboxSize, 3, 40)
-    pcall(function()
-        part.Size = Vector3.new(s, s, s)
-        part.CanCollide = false
-        part.Massless = true
-    end)
-end
-
-local function updateHitbox()
-    local aliveParts = {}
-    local function considerHitbox(model)
-        if not model or isSelfModel(model) then return end
-        local hum = getModelHumanoid(model)
-        if not hum or hum.Health <= 0 then return end
-        local hrp = model:FindFirstChild("HumanoidRootPart")
-        if hrp then
-            expandHitboxPart(hrp)
-            aliveParts[hrp] = true
-        end
-    end
-    local wantPlayer = (aimTargetMode == "Player" or aimTargetMode == "Both")
-    local wantMob = (aimTargetMode == "Mob" or aimTargetMode == "Both")
-    local myTeam = getTeam(LP)
-    if wantPlayer then
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LP and p.Character then
-                local team = getTeam(p)
-                local sameTeam = (myTeam ~= "?" and team ~= "?" and team == myTeam)
-                if not sameTeam then considerHitbox(p.Character) end
-            end
-        end
-    end
-    if wantMob then
-        if os.clock() - lastMobRefresh >= 0.5 then refreshMobCache() end
-        for _, e in ipairs(mobCache) do considerHitbox(e.model) end
-    end
-    local stale = {}
-    for part in pairs(hitboxTracked) do
-        if not aliveParts[part] then stale[#stale + 1] = part end
-    end
-    for _, part in ipairs(stale) do restoreHitboxPart(part) end
-end
 
 local function restoreCollide()
     for part, v in pairs(savedCollide) do
@@ -4014,7 +3992,6 @@ local function unload()
     enemyESP = false
     cleanupAimbot()
     clearESP()
-    restoreAllHitbox()
     stopFly()
     restoreCollide()
     macroRecording = false
@@ -4163,6 +4140,12 @@ end})
 aimSec:slider({name = "Silent Aim Height", min = -3, max = 5, default = 0, interval = 0.5, suffix = "", flag = "silent_aim_height", callback = function(v)
     silentAimHeight = math.clamp(v, -3, 5)
 end})
+aimSec:toggle({name = "Spoof on Attack Only", flag = "silent_attack_only", callback = function(state)
+    spoofOnAttackOnly = state
+end})
+aimSec:slider({name = "Spoof Window", min = 0.1, max = 0.6, default = 0.25, interval = 0.05, suffix = "", flag = "silent_spoof_window", callback = function(v)
+    spoofWindow = math.clamp(v, 0.1, 0.6)
+end})
 aimSec:toggle({name = "Ray Hook (Camera/Workspace)", flag = "silent_ray_hook", callback = function(state)
     silentRayHookOn = state
 end})
@@ -4174,13 +4157,6 @@ aimSec:toggle({name = "Silent Aim Predict", flag = "silent_predict", callback = 
 end})
 aimSec:slider({name = "Predict Amount", min = 0, max = 0.5, default = 0.15, interval = 0.05, suffix = "", flag = "silent_predict_amount", callback = function(v)
     silentPredictAmount = math.clamp(v, 0, 0.5)
-end})
-aimSec:toggle({name = "Hitbox Expander", flag = "hitbox_expander", callback = function(state)
-    hitboxExpandOn = state
-    if not state then restoreAllHitbox() end
-end})
-aimSec:slider({name = "Hitbox Size", min = 3, max = 40, default = 15, interval = 1, suffix = "", flag = "hitbox_size", callback = function(v)
-    hitboxSize = math.clamp(math.floor(v), 3, 40)
 end})
 
 local soruSec = ccol:section({name = "Soru:"})
@@ -4435,22 +4411,6 @@ task.spawn(function()
             clearESP()
         end
         task.wait(0.3)
-    end
-end)
-
-local hitboxLastErr = nil
-local hitboxLastWarnAt = 0
-task.spawn(function()
-    while loaded do
-        if hitboxExpandOn then
-            local okH, errH = pcall(updateHitbox)
-            if not okH and (errH ~= hitboxLastErr or os.clock() - hitboxLastWarnAt > 5) then
-                warn("[aimlock by Melp] Hitbox error: " .. tostring(errH))
-                hitboxLastErr = errH
-                hitboxLastWarnAt = os.clock()
-            end
-        end
-        task.wait(0.25)
     end
 end)
 
