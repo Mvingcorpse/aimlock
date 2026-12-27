@@ -1124,7 +1124,7 @@ local function ensureESP(model, hrp, color, isPlayer, playerObj)
             lbl.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
             lbl.BackgroundTransparency = 0.35
             lbl.Font = Enum.Font.GothamBold
-            lbl.TextSize = 13
+            lbl.TextSize = 14
             lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
             lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
             lbl.TextStrokeTransparency = 0.4
@@ -1698,50 +1698,15 @@ local function font_fallback()
     fonts["TahomaBold"] = ok1 and f1 or Enum.Font.GothamBold
     fonts["ProggyClean"] = ok2 and f2 or Enum.Font.Gotham
 end
-local okFonts = pcall(function()
-    local function Register_Font(Name, Weight, Style, Asset)
-        if not isfile(Asset.Id) then
-            writefile(Asset.Id, Asset.Font)
-        end
-
-        if isfile(Name .. ".font") then
-            delfile(Name .. ".font")
-        end
-
-        local Data = {
-            name = Name,
-            faces = {
-                {
-                    name = "Regular",
-                    weight = Weight,
-                    style = Style,
-                    assetId = getcustomasset(Asset.Id),
-                },
-            },
-        }
-
-        writefile(Name .. ".font", game:GetService("HttpService"):JSONEncode(Data))
-
-        return getcustomasset(Name .. ".font")
+-- [MELP] ใช้ฟอนต์ในเกมล้วน (อ่านง่ายกว่า ProggyClean และไม่ต่อเน็ต)
+do
+    local function safeFromEnum(kind, fallback)
+        local ok, f = pcall(function() return Font.fromEnum(kind) end)
+        if ok and f then return f end
+        return fallback
     end
-
-    local ProggyTiny = Register_Font("ProggyTiny", 200, "Normal", {
-        Id = "ProggyTiny.ttf",
-        Font = game:HttpGet("https://github.com/i77lhm/storage/raw/refs/heads/main/fonts/tahoma_bold.ttf"),
-    })
-
-    local ProggyClean = Register_Font("ProggyClean", 200, "normal", {
-        Id = "ProggyClean.ttf",
-        Font = game:HttpGet("https://github.com/i77lhm/storage/raw/refs/heads/main/fonts/ProggyClean.ttf")
-    })
-
-    fonts = {
-        ["TahomaBold"] = Font.new(ProggyTiny, Enum.FontWeight.Regular, Enum.FontStyle.Normal),
-        ["ProggyClean"] = Font.new(ProggyClean, Enum.FontWeight.Regular, Enum.FontStyle.Normal),
-    }
-end)
-if not okFonts or not fonts["TahomaBold"] then
-    font_fallback()
+    fonts["TahomaBold"] = safeFromEnum(Enum.Font.GothamBold, Enum.Font.GothamBold)
+    fonts["ProggyClean"] = safeFromEnum(Enum.Font.Gotham, Enum.Font.Gotham)
 end
 
 -- Library functions
@@ -2097,7 +2062,7 @@ function library:window(properties)
             BackgroundTransparency = 1;
             Size = dim2(1, 0, 1, 0);
             BorderSizePixel = 0;
-            TextSize = 12;
+            TextSize = 13;
             BackgroundColor3 = rgb(255, 255, 255)
         });
 
@@ -2152,7 +2117,7 @@ function library:tab(properties)
                 BackgroundTransparency = 1;
                 BorderSizePixel = 0;
                 AutomaticSize = Enum.AutomaticSize.XY;
-                TextSize = 12;
+                TextSize = 13;
                 BackgroundColor3 = rgb(255, 255, 255)
             });
         --
@@ -2303,7 +2268,7 @@ function notifications:create_notification(options)
             TextXAlignment = Enum.TextXAlignment.Left;
             BorderSizePixel = 0;
             AutomaticSize = Enum.AutomaticSize.X;
-            TextSize = 12;
+            TextSize = 13;
             BackgroundColor3 = rgb(255, 255, 255)
         });
 
@@ -2393,7 +2358,7 @@ function library:watermark(options)
             TextXAlignment = Enum.TextXAlignment.Left;
             BorderSizePixel = 0;
             AutomaticSize = Enum.AutomaticSize.X;
-            TextSize = 12;
+            TextSize = 13;
             BackgroundColor3 = rgb(255, 255, 255)
         });
 
@@ -2532,7 +2497,7 @@ function library:section(properties)
             TextXAlignment = Enum.TextXAlignment.Left;
             BorderSizePixel = 0;
             AutomaticSize = Enum.AutomaticSize.Y;
-            TextSize = 12;
+            TextSize = 13;
             BackgroundColor3 = rgb(255, 255, 255)
         });
     --
@@ -2581,7 +2546,7 @@ end
                     TextXAlignment = Enum.TextXAlignment.Left;
                     BorderSizePixel = 0;
                     AutomaticSize = Enum.AutomaticSize.X;
-                    TextSize = 12;
+                    TextSize = 13;
                     BackgroundColor3 = rgb(255, 255, 255)
                 });
 
@@ -2743,7 +2708,7 @@ end
                     BorderSizePixel = 0;
                     Size = dim2(1, 0, 0, 0);
                     AutomaticSize = Enum.AutomaticSize.Y;
-                    TextSize = 12;
+                    TextSize = 13;
                     TextXAlignment = Enum.TextXAlignment.Left;
                     BackgroundColor3 = rgb(255, 255, 255)
                 });
@@ -2846,7 +2811,7 @@ end
                 TextXAlignment = Enum.TextXAlignment.Left;
                 BorderSizePixel = 0;
                 AutomaticSize = Enum.AutomaticSize.XY;
-                TextSize = 12;
+                TextSize = 13;
                 BackgroundColor3 = rgb(255, 255, 255)
             });
 
@@ -2993,7 +2958,7 @@ end
                     Position = dim2(0, 0, 0, 1);
                     BorderSizePixel = 0;
                     AutomaticSize = Enum.AutomaticSize.X;
-                    TextSize = 12;
+                    TextSize = 13;
                     BackgroundColor3 = rgb(255, 255, 255)
                 });
 
@@ -3009,7 +2974,7 @@ end
                     TextXAlignment = Enum.TextXAlignment.Left;
                     BorderSizePixel = 0;
                     AutomaticSize = Enum.AutomaticSize.X;
-                    TextSize = 12;
+                    TextSize = 13;
                     BackgroundColor3 = rgb(255, 255, 255)
                 });
             --
@@ -3072,7 +3037,7 @@ end
                     TextXAlignment = Enum.TextXAlignment.Left;
                     BorderSizePixel = 0;
                     AutomaticSize = Enum.AutomaticSize.Y;
-                    TextSize = 12;
+                    TextSize = 13;
                     BackgroundColor3 = rgb(255, 255, 255)
                 });
 
@@ -3229,7 +3194,7 @@ end
                     TextXAlignment = Enum.TextXAlignment.Left;
                     BorderSizePixel = 0;
                     AutomaticSize = Enum.AutomaticSize.X;
-                    TextSize = 12;
+                    TextSize = 13;
                     BackgroundColor3 = rgb(255, 255, 255)
                 });
 
@@ -3294,7 +3259,7 @@ end
                     Size = dim2(1, -2, 1, -2);
                     Position = dim2(0, 1, 0, 1);
                     BorderSizePixel = 0;
-                    TextSize = 12;
+                    TextSize = 13;
                     TextXAlignment = Enum.TextXAlignment.Center;
                     BackgroundColor3 = themes.preset.inline
                 }); library:apply_theme(textbox, "inline", "BackgroundColor3")
@@ -3611,7 +3576,7 @@ end
                 Name = "",
                 FontFace = fonts["ProggyClean"],
                 TextTruncate = Enum.TextTruncate.AtEnd,
-                TextSize = 12,
+                TextSize = 13,
                 Size = dim2(1, -6, 1, 0),
                 RichText = true,
                 TextColor3 = rgb(255, 255, 255),
@@ -3715,7 +3680,7 @@ end
                     Position = dim2(0, 0, 0, -1);
                     BorderSizePixel = 0;
                     AutomaticSize = Enum.AutomaticSize.X;
-                    TextSize = 12;
+                    TextSize = 13;
                     BackgroundColor3 = rgb(255, 255, 255)
                 });
 
@@ -3731,7 +3696,7 @@ end
                     TextXAlignment = Enum.TextXAlignment.Left;
                     BorderSizePixel = 0;
                     AutomaticSize = Enum.AutomaticSize.X;
-                    TextSize = 12;
+                    TextSize = 13;
                     BackgroundColor3 = rgb(255, 255, 255)
                 });
             --
@@ -3791,7 +3756,7 @@ end
                         TextXAlignment = Enum.TextXAlignment.Left;
                         BorderSizePixel = 0;
                         AutomaticSize = Enum.AutomaticSize.XY;
-                        TextSize = 12;
+                        TextSize = 13;
                         BackgroundColor3 = rgb(255, 255, 255)
                     }); cfg.hold_instances[v] = option
 
@@ -4010,7 +3975,7 @@ end
                 Position = dim2(0, 1, 0, 1);
                 BorderSizePixel = 0;
                 AutomaticSize = Enum.AutomaticSize.X;
-                TextSize = 12;
+                TextSize = 13;
                 BackgroundColor3 = rgb(255, 255, 255)
             });
         --
@@ -4081,7 +4046,7 @@ local function addLabelTo(section, text, col, size)
     l.BackgroundTransparency = 1
     l.BorderSizePixel = 0
     l.Font = Enum.Font.Gotham
-    l.TextSize = size or 12
+    l.TextSize = size or 13
     l.TextColor3 = col or CL_DIM
     l.TextXAlignment = Enum.TextXAlignment.Left
     l.TextWrapped = true
@@ -4105,7 +4070,7 @@ local function addChipTo(section, text)
     chip.BackgroundColor3 = CL_PANEL2
     chip.BorderSizePixel = 0
     chip.Font = Enum.Font.GothamBold
-    chip.TextSize = 12
+    chip.TextSize = 13
     chip.TextColor3 = CL_TEXT
     chip.Text = "  " .. text .. "  "
     chip.Parent = section.elements
@@ -4125,7 +4090,7 @@ local function addStatRowTo(section, name, value, green)
     l1.Position = UDim2.new(0, 10, 0, 0)
     l1.BackgroundTransparency = 1
     l1.Font = Enum.Font.GothamBold
-    l1.TextSize = 12
+    l1.TextSize = 13
     l1.TextColor3 = CL_DIM
     l1.TextXAlignment = Enum.TextXAlignment.Left
     l1.Text = name
@@ -4135,7 +4100,7 @@ local function addStatRowTo(section, name, value, green)
     l2.Position = UDim2.new(0.55, 0, 0, 0)
     l2.BackgroundTransparency = 1
     l2.Font = Enum.Font.GothamBold
-    l2.TextSize = 12
+    l2.TextSize = 13
     l2.TextColor3 = green and Color3.fromRGB(90, 220, 130) or CL_TEXT
     l2.TextXAlignment = Enum.TextXAlignment.Right
     l2.Text = tostring(value)
