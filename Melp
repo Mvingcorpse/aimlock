@@ -1485,7 +1485,7 @@ local themes = {
     preset = {
         outline = rgb(0, 0, 0),
         inline = rgb(16, 16, 16),
-        text = rgb(205, 205, 205),
+        text = rgb(255, 255, 255),
         text_outline = rgb(0, 0, 0),
         background = rgb(6, 6, 6),
         ["1"] = hex("#555555"),
@@ -2045,7 +2045,7 @@ function library:tab(properties)
         -- Tab Button
             local tab_button = library:create("TextButton", {
                 FontFace = fonts["ProggyClean"];
-                TextColor3 = rgb(170, 170, 170);
+                TextColor3 = rgb(255, 255, 255);
                 BorderColor3 = rgb(0, 0, 0);
                 Text = cfg.name;
                 Parent = self.tab_button_holder;
@@ -2093,7 +2093,7 @@ function library:tab(properties)
 
         if selected_tab then
             selected_tab[1].Visible = false
-            selected_tab[2].TextColor3 = rgb(170, 170, 170)
+            selected_tab[2].TextColor3 = rgb(255, 255, 255)
 
             selected_tab = nil
         end
@@ -2634,7 +2634,7 @@ end
             function cfg.render_option(text)
                 local text = library:create("TextButton", {
                     FontFace = fonts["ProggyClean"];
-                    TextColor3 = rgb(170, 170, 170);
+                    TextColor3 = rgb(255, 255, 255);
                     BorderColor3 = rgb(0, 0, 0);
                     Text = text;
                     AutoButtonColor = false;
@@ -2663,7 +2663,7 @@ end
 
                     button.MouseButton1Click:Connect(function()
                         if cfg.current_instance and cfg.current_instance ~= button then
-                            cfg.current_instance.TextColor3 = rgb(170, 170, 170)
+                            cfg.current_instance.TextColor3 = rgb(255, 255, 255)
                         end
 
                         cfg.current_instance = button
@@ -2692,7 +2692,7 @@ end
                         buttons.TextColor3 = rgb(255, 255, 255)
                         cfg.current_instance = buttons
                     else
-                        buttons.TextColor3 = rgb(170, 170, 170)
+                        buttons.TextColor3 = rgb(255, 255, 255)
                     end
                 end
 
@@ -2962,7 +2962,7 @@ end
                 local title = library:create("TextButton", {
                     FontFace = fonts["ProggyClean"];
                     AutoButtonColor = false;
-                    TextColor3 = rgb(170, 170, 170);
+                    TextColor3 = rgb(255, 255, 255);
                     BorderColor3 = rgb(0, 0, 0);
                     Text = text;
                     Parent = inline;
@@ -2997,7 +2997,7 @@ end
                         cfg.multi_items = selected
                         option.TextColor3 = rgb(255, 255, 255)
                     else
-                        option.TextColor3 = rgb(170, 170, 170)
+                        option.TextColor3 = rgb(255, 255, 255)
                     end
                 end
 
@@ -3523,7 +3523,7 @@ end
                 TextWrapped = cfg.wrapped,
                 Position = dim2(0, 6, 0, 0),
                 BorderSizePixel = 0,
-                PlaceholderColor3 = rgb(170, 170, 170),
+                PlaceholderColor3 = rgb(255, 255, 255),
                 PlaceholderText = cfg.placeholder,
             })
         --
@@ -3682,7 +3682,7 @@ end
                 for _, v in options do
                     local option = library:create("TextButton", {
                         FontFace = fonts["ProggyClean"];
-                        TextColor3 = rgb(170, 170, 170);
+                        TextColor3 = rgb(255, 255, 255);
                         BorderColor3 = rgb(0, 0, 0);
                         Text = v;
                         Parent = inline;
@@ -3709,7 +3709,7 @@ end
         -- Functions
             function cfg.modify_mode_color(path)
                 for _, v in cfg.hold_instances do
-                    v.TextColor3 = rgb(170, 170, 170)
+                    v.TextColor3 = rgb(255, 255, 255)
                 end
 
                 if cfg.hold_instances[path] then
@@ -3963,9 +3963,9 @@ end
 local CL_PANEL = Color3.fromRGB(12, 12, 12)
 local CL_PANEL2 = Color3.fromRGB(20, 20, 20)
 local CL_ACCENT = Color3.fromRGB(120, 120, 120)
-local CL_TEXT = Color3.fromRGB(235, 235, 235)
-local CL_DIM = Color3.fromRGB(140, 140, 140)
-local CL_TEAL = Color3.fromRGB(210, 210, 210)
+local CL_TEXT = Color3.fromRGB(255, 255, 255)
+local CL_DIM = Color3.fromRGB(255, 255, 255)
+local CL_TEAL = Color3.fromRGB(255, 255, 255)
 local CL_RED = Color3.fromRGB(110, 110, 110)
 
 local function corner(obj, r)
