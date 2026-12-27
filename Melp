@@ -234,6 +234,12 @@ local aimbotOn = false
 local silentAimOn = false
 local silentAimMode = "FOV"
 local silentAimHeight = 0
+local silentRayHookOn = true
+local silentRemoteHookOn = false
+local silentPredictOn = false
+local silentPredictAmount = 0.15
+local silentOldNamecallMain = nil
+local silentMainNamecallInstalled = false
 local aimTargetMode = "Player"
 local fovCircleOn = false
 local fovSize = 200
@@ -355,15 +361,17 @@ local function getMouseHoveredCharacter()
     return nil
 end
 
-local function scanAimTarget()
+local function scanAimTarget(opts)
+    local playerOnly = opts and opts.playerOnly or false
+    local noStick = opts and opts.noStick or false
     local hrp = getHRP()
     local hum = getHum()
     if not hrp or not hum or hum.Health <= 0 then return nil end
     local cam = workspace.CurrentCamera
     if not cam then return nil end
     local ref = getAimReference(cam)
-    local wantPlayer = (aimTargetMode == "Player" or aimTargetMode == "Both")
-    local wantMob = (aimTargetMode == "Mob" or aimTargetMode == "Both")
+    local wantPlayer = playerOnly or (aimTargetMode == "Player" or aimTargetMode == "Both")
+    local wantMob = (not playerOnly) and (aimTargetMode == "Mob" or aimTargetMode == "Both")
     local myTeam = getTeam(LP)
     local candidates = {}
     local seen = {}
@@ -411,7 +419,7 @@ local function scanAimTarget()
 
     if wantPlayer then collectPlayers() end
     if wantMob then collectMobs() end
-    if #candidates == 0 then
+    if #candidates == 0 and not playerOnly then
         if not wantPlayer then collectPlayers() end
         if not wantMob then collectMobs() end
     end
@@ -421,7 +429,7 @@ local function scanAimTarget()
         if hovered and not isSelfModel(hovered) then
             for _, c in ipairs(candidates) do
                 if c.model == hovered and eligibleByMode(c) then
-                    aimTargetModel = c.model
+                    if not noStick then aimTargetModel = c.model end
                     return c
                 end
             end
@@ -441,7 +449,7 @@ local function scanAimTarget()
         end
     end
 
-    if best and aimTargetModel and best.model ~= aimTargetModel then
+    if not noStick and best and aimTargetModel and best.model ~= aimTargetModel then
         for _, c in ipairs(candidates) do
             if c.model == aimTargetModel and eligibleByMode(c) then
                 local keep = false
@@ -456,12 +464,14 @@ local function scanAimTarget()
         end
     end
 
-    aimTargetModel = best and best.model or nil
+    if not noStick then
+        aimTargetModel = best and best.model or nil
+    end
     return best
 end
 
-local function getAimTarget()
-    local ok, res = pcall(scanAimTarget)
+local function getAimTarget(opts)
+    local ok, res = pcall(scanAimTarget, opts)
     if not ok then return nil end
     return res
 end
@@ -585,6 +595,14 @@ local function getSilentAimPoint(target)
     if not aimPart or not aimPart.Parent then return nil, nil, nil end
     if LP.Character and aimPart:IsDescendantOf(LP.Character) then return nil, nil, nil end
     local aimPos = aimPart.Position + Vector3.new(0, silentAimHeight, 0)
+    if silentPredictOn then
+        local okV, vel = pcall(function() return aimPart.AssemblyLinearVelocity end)
+        if okV and vel and vel.Magnitude > 1 then
+            local offset = vel * math.clamp(silentPredictAmount, 0, 0.5)
+            if offset.Magnitude > 12 then offset = offset.Unit * 12 end
+            aimPos = aimPos + offset
+        end
+    end
     local screen = nil
     local cam = workspace.CurrentCamera
     if cam then
@@ -621,6 +639,7 @@ local function uninstallSilentNamecallFallback()
 end
 
 local function installSilentNamecallFallback()
+    if silentMainNamecallInstalled then return false end
     if silentNamecallInstalled then return true end
     if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return false end
     local old
@@ -659,6 +678,11 @@ local function installSilentNamecallFallback()
 end
 
 local function uninstallSilentHook()
+    if silentMainNamecallInstalled and silentOldNamecallMain and type(hookmetamethod) == "function" then
+        pcall(function() hookmetamethod(game, "__namecall", silentOldNamecallMain) end)
+    end
+    silentMainNamecallInstalled = false
+    silentOldNamecallMain = nil
     uninstallSilentNamecallFallback()
     if silentHookInstalled and silentOldIndex and type(hookmetamethod) == "function" then
         pcall(function() hookmetamethod(game, "__index", silentOldIndex) end)
@@ -669,45 +693,132 @@ local function uninstallSilentHook()
     silentCachedTarget = nil
 end
 
+local function isForeignCall()
+    if type(checkcaller) == "function" then
+        local ok, res = pcall(checkcaller)
+        if ok then return not res end
+    end
+    return true
+end
+
 local function installSilentHook()
     if silentHookInstalled then return true end
-    if type(hookmetamethod) ~= "function" then return false end
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return false end
     local okMouse, mouse = pcall(function() return LP:GetMouse() end)
     if not okMouse or not mouse then return false end
     silentMouse = mouse
+
+    -- ช่องที่ 1: Camera ray / Workspace ray / FireServer
+    local oldNamecall
+    local okN, resN = pcall(function()
+        return hookmetamethod(game, "__namecall", function(self, ...)
+            if silentAimOn and isForeignCall() then
+                local method = getnamecallmethod()
+                if (method == "ScreenPointToRay" or method == "ViewportPointToRay") and silentRayHookOn then
+                    if typeof(self) == "Instance" and self:IsA("Camera") then
+                        local okR, target = pcall(resolveSilentTarget)
+                        if okR and target then
+                            local livePos = getSilentAimPoint(target)
+                            if livePos then
+                                local origin = self.CFrame.Position
+                                local dir = livePos - origin
+                                if dir.Magnitude > 0.01 then
+                                    return Ray.new(origin, dir.Unit * 1000)
+                                end
+                            end
+                        end
+                    end
+                elseif silentRayHookOn and self == workspace
+                    and (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist") then
+                    local args = table.pack(...)
+                    local ray = args[1]
+                    if typeof(ray) == "Ray" then
+                        local okR, target = pcall(resolveSilentTarget)
+                        if okR and target then
+                            local livePos = getSilentAimPoint(target)
+                            if livePos then
+                                local dir = livePos - ray.Origin
+                                if dir.Magnitude > 0.01 then
+                                    args[1] = Ray.new(ray.Origin, dir.Unit * 1000)
+                                    return oldNamecall(self, table.unpack(args, 1, args.n))
+                                end
+                            end
+                        end
+                    end
+                elseif silentRemoteHookOn and (method == "FireServer" or method == "InvokeServer") then
+                    local okR, target = pcall(resolveSilentTarget)
+                    if okR and target then
+                        local livePos = getSilentAimPoint(target)
+                        local hrp = getHRP()
+                        if hrp and livePos then
+                            local args = table.pack(...)
+                            local changed = false
+                            for i = 1, args.n do
+                                local a = args[i]
+                                if typeof(a) == "Vector3" and (a - hrp.Position).Magnitude > 20 then
+                                    args[i] = livePos
+                                    changed = true
+                                end
+                            end
+                            if changed then
+                                return oldNamecall(self, table.unpack(args, 1, args.n))
+                            end
+                        end
+                    end
+                end
+            end
+            return oldNamecall(self, ...)
+        end)
+    end)
+    if okN and resN ~= nil then
+        oldNamecall = resN
+        silentOldNamecallMain = resN
+        silentMainNamecallInstalled = true
+    end
+
+    -- ช่องที่ 2: mouse.Hit / mouse.Target / X / Y / UnitRay
     local old
     local ok, resultOld = pcall(function()
         return hookmetamethod(game, "__index", function(self, key)
-            if silentAimOn and (self == silentMouse or typeof(self) == "Mouse") and (key == "Target" or key == "Hit" or key == "X" or key == "Y") then
+            if silentAimOn and (self == silentMouse or typeof(self) == "Mouse")
+                and (key == "Target" or key == "Hit" or key == "X" or key == "Y" or key == "UnitRay") then
                 local okR, target = pcall(resolveSilentTarget)
                 if okR and target then
                     local livePos, liveScreen, livePart = getSilentAimPoint(target)
-                    if key == "Target" and livePart then
-                        return livePart
-                    elseif key == "Hit" and livePos then
-                        local camNow = workspace.CurrentCamera
-                        if camNow then
-                            return CFrame.lookAt(camNow.CFrame.Position, livePos)
+                    if livePos then
+                        if key == "Target" and livePart then
+                            return livePart
+                        elseif key == "Hit" then
+                            local camNow = workspace.CurrentCamera
+                            if camNow then
+                                return CFrame.lookAt(camNow.CFrame.Position, livePos)
+                            end
+                            return CFrame.new(livePos)
+                        elseif key == "UnitRay" then
+                            local camNow = workspace.CurrentCamera
+                            if camNow then
+                                local dir = livePos - camNow.CFrame.Position
+                                if dir.Magnitude > 0.01 then
+                                    return Ray.new(camNow.CFrame.Position, dir.Unit * 1000)
+                                end
+                            end
+                        elseif key == "X" and liveScreen then
+                            return liveScreen.X
+                        elseif key == "Y" and liveScreen then
+                            return liveScreen.Y
                         end
-                        return CFrame.new(livePos)
-                    elseif key == "X" and liveScreen then
-                        return liveScreen.X
-                    elseif key == "Y" and liveScreen then
-                        return liveScreen.Y
                     end
                 end
             end
             return old(self, key)
         end)
     end)
-    if not ok or resultOld == nil then
-        silentMouse = nil
-        return false
+    if ok and resultOld ~= nil then
+        old = resultOld
+        silentOldIndex = old
+        silentHookInstalled = true
     end
-    old = resultOld
-    silentOldIndex = old
-    silentHookInstalled = true
-    return true
+    return silentHookInstalled
 end
 
 local function cleanupAimbot()
@@ -4087,6 +4198,18 @@ end})
 aimSec:slider({name = "Silent Aim Height", min = -3, max = 5, default = 0, interval = 0.5, suffix = "", flag = "silent_aim_height", callback = function(v)
     silentAimHeight = math.clamp(v, -3, 5)
 end})
+aimSec:toggle({name = "Ray Hook (Camera/Workspace)", flag = "silent_ray_hook", callback = function(state)
+    silentRayHookOn = state
+end})
+aimSec:toggle({name = "Remote Hook (FireServer)", flag = "silent_remote_hook", callback = function(state)
+    silentRemoteHookOn = state
+end})
+aimSec:toggle({name = "Silent Aim Predict", flag = "silent_predict", callback = function(state)
+    silentPredictOn = state
+end})
+aimSec:slider({name = "Predict Amount", min = 0, max = 0.5, default = 0.15, interval = 0.05, suffix = "", flag = "silent_predict_amount", callback = function(v)
+    silentPredictAmount = math.clamp(v, 0, 0.5)
+end})
 aimSec:toggle({name = "Hitbox Expander", flag = "hitbox_expander", callback = function(state)
     hitboxExpandOn = state
     if not state then restoreAllHitbox() end
@@ -4229,9 +4352,15 @@ conns[#conns + 1] = RunService.RenderStepped:Connect(function()
     if aimbotOn and silentCachedTarget then
         local cam = workspace.CurrentCamera
         if cam then
-            local aimPos = getCameraLockPoint(silentCachedTarget)
-            if aimPos then
-                cam.CFrame = CFrame.lookAt(cam.CFrame.Position, aimPos)
+            local camTarget = silentCachedTarget
+            if not camTarget.isPlayer then
+                camTarget = getAimTarget({ playerOnly = true, noStick = true })
+            end
+            if camTarget then
+                local aimPos = getCameraLockPoint(camTarget)
+                if aimPos then
+                    cam.CFrame = CFrame.lookAt(cam.CFrame.Position, aimPos)
+                end
             end
         end
     end
