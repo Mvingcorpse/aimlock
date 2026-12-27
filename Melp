@@ -1,0 +1,4390 @@
+-- ============================================================
+--  BF PVP DEV (โปรของเราเอง - GUI: Melp Library (priv9-based แก้บั๊กแล้ว) - เมนู/ฟังก์ชันเดิมครบ)
+--  โครงสร้าง: Legit (Information/General/Combat/ESP/Macro/Key Bind)
+--            Rage (Bounty Hunting/Skills) | Utility
+--  ฟีเจอร์ที่ใช้ได้เลย: Information (อ่านค่าตัวละครจริง), ESP,
+--  Bounty list + Fly/Attack, Noclip, Anti-AFK, Fullbright,
+--  Macro อัดคีย์บอร์ด, Server Hop, Keybind เปิด/ปิด GUI
+--  ปุ่มอื่นใน Combat เป็นตัวช่วยกดสกิลผ่าน Tool ที่มีอยู่จริงในตัว
+--  (รายละเอียดปุ่มในแต่ละหน้าของต้นฉบับ รอผลสแกนจาก scan_hermanos_dev_gui.lua)
+-- ============================================================
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local Lighting = game:GetService("Lighting")
+local TeleportService = game:GetService("TeleportService")
+
+local LP = Players.LocalPlayer
+local PlayerGui = LP:WaitForChild("PlayerGui")
+
+if getgenv and getgenv().BF_PVP_Dev_Clone then
+    pcall(function() getgenv().BF_PVP_Dev_Clone:Destroy() end)
+    getgenv().BF_PVP_Dev_Clone = nil
+end
+
+local loaded = true
+local guiKey = Enum.KeyCode.RightShift
+local guiHiddenByKey = false
+local guiKeyLastToggle = 0
+local flySpeed = 250
+local currentTween = nil
+local currentTarget = nil
+local attacking = false
+local bountyLoopRunning = false
+
+local antiAfk = false
+local noclip = false
+local fullbright = false
+local autoAura = false
+local autoHaki = false
+local playerESP = false
+local enemyESP = false
+local showESPLabels = true
+local autoBounty = false
+
+local macroRecording = false
+local macroPlaying = false
+local macroEvents = {}
+
+local conns = {}
+local savedCollide = {}
+local savedLighting = nil
+local espTracked = {}
+local hitboxExpandOn = false
+local hitboxSize = 15
+local hitboxTracked = {}
+
+-- ตัวแปร label ของแต่ละหน้า (ประกาศก่อนฟังก์ชันแกนกลาง)
+local macroStatus = nil
+local combatStatus = nil
+
+local function setLabel(lbl, text)
+    if lbl then lbl.Text = text end
+end
+
+local function contains(s, sub) return string.find(tostring(s), sub, 1, true) ~= nil end
+local function lower(s) return string.lower(tostring(s)) end
+local function trim(s) return (tostring(s):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function short(s, maxLen)
+    s = tostring(s)
+    maxLen = maxLen or 120
+    if #s > maxLen then return string.sub(s, 1, maxLen - 3) .. "..." end
+    return s
+end
+local function fmtNum(n)
+    n = math.floor(tonumber(n) or 0)
+    local s = tostring(n)
+    local out = ""
+    while #s > 3 do
+        out = "," .. string.sub(s, -3) .. out
+        s = string.sub(s, 1, -4)
+    end
+    return s .. out
+end
+
+local function getHRP()
+    local ch = LP.Character
+    return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+local function getHum()
+    local ch = LP.Character
+    return ch and ch:FindFirstChildOfClass("Humanoid")
+end
+local function getDataValue(names)
+    local ok, data = pcall(function() return LP.Data end)
+    if not ok or not data then return nil end
+    for _, n in ipairs(names) do
+        local v = data:FindFirstChild(n)
+        if v and (v:IsA("IntValue") or v:IsA("NumberValue") or v:IsA("StringValue") or v:IsA("BoolValue")) then
+            return v.Value
+        end
+    end
+    return nil
+end
+local function findDataByKeyword(kw)
+    local ok, data = pcall(function() return LP.Data end)
+    if not ok or not data then return nil, nil end
+    for _, v in ipairs(data:GetChildren()) do
+        if contains(lower(v.Name), lower(kw)) then
+            if v:IsA("IntValue") or v:IsA("NumberValue") or v:IsA("StringValue") or v:IsA("BoolValue") then
+                return v.Name, v.Value
+            end
+            return v.Name, v.ClassName
+        end
+    end
+    return nil, nil
+end
+local function getTeam(player)
+    local okT, team = pcall(function() return player.Team end)
+    if okT and team then return team.Name end
+    local okC, tc = pcall(function() return player.TeamColor end)
+    if okC and tc then return tc.Name end
+    return "?"
+end
+local function getBounty(player)
+    local ok, data = pcall(function() return player.Data end)
+    if not ok or not data then return 0 end
+    local v = data:FindFirstChild("Bounty") or data:FindFirstChild("Honor")
+    if v and (v:IsA("IntValue") or v:IsA("NumberValue")) then return v.Value end
+    return 0
+end
+
+local function stopFly()
+    if currentTween then
+        pcall(function() currentTween:Cancel() end)
+        currentTween = nil
+    end
+end
+
+local function flyTo(pos, label)
+    local hrp = getHRP()
+    if not hrp then return end
+    stopFly()
+    local dist = (hrp.Position - pos).Magnitude
+    local dur = math.clamp(dist / math.max(flySpeed, 1), 0.1, 120)
+    local tw = TweenService:Create(hrp, TweenInfo.new(dur, Enum.EasingStyle.Linear), { CFrame = CFrame.new(pos) })
+    currentTween = tw
+    tw.Completed:Connect(function()
+        if currentTween == tw then currentTween = nil end
+    end)
+    tw:Play()
+    if label then print("[aimlock by Melp] Fly -> " .. label .. " (" .. math.floor(dist) .. " studs)") end
+end
+
+local function equipToolByKeywords(keywords)
+    local ch = LP.Character
+    local hum = getHum()
+    if not ch or not hum then return nil end
+    local equipped = ch:FindFirstChildOfClass("Tool")
+    if equipped then
+        for _, kw in ipairs(keywords) do
+            if contains(lower(equipped.Name), lower(kw)) then return equipped end
+        end
+    end
+    local bp = LP:FindFirstChild("Backpack")
+    if bp then
+        for _, kw in ipairs(keywords) do
+            for _, tool in ipairs(bp:GetChildren()) do
+                if tool:IsA("Tool") and contains(lower(tool.Name), lower(kw)) then
+                    pcall(function() hum:EquipTool(tool) end)
+                    return tool
+                end
+            end
+        end
+    end
+    return equipped
+end
+
+local function equipCombatTool()
+    local order = {
+        "Godhuman", "Sanguine Art", "Sharkman Karate", "Electric Claw", "Superhuman",
+        "Dragon Talon", "Death Step", "Water Kung Fu", "Dark Step", "Black Leg",
+        "Katana", "Sword", "Blade", "Trident", "Gun", "Pistol", "Shotgun",
+    }
+    return equipToolByKeywords(order)
+end
+
+local autoOnceState = {}
+
+local function tryActivateTool(keywords, label, keyCode, autoMode)
+    local tool = equipToolByKeywords(keywords)
+    if autoMode and LP.Character and autoOnceState[label] == LP.Character then
+        return true
+    end
+    if tool then
+        local char = LP.Character
+        local waited = 0
+        while tool.Parent ~= char and waited < 1 do
+            task.wait(0.05)
+            waited = waited + 0.05
+        end
+        pcall(function() tool:Activate() end)
+        if autoMode then autoOnceState[label] = LP.Character end
+        setLabel(combatStatus, label .. ": activated " .. tool.Name)
+        print("[aimlock by Melp] " .. label .. " -> " .. tool.Name)
+        return true
+    end
+    if keyCode then
+        if autoMode and LP.Character and autoOnceState[label] == LP.Character then
+            return true
+        end
+        local okVim, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+        if okVim and vim then
+            pcall(function()
+                vim:SendKeyEvent(keyCode, true, false)
+                task.wait(0.06)
+                vim:SendKeyEvent(keyCode, false, false)
+            end)
+            if autoMode then autoOnceState[label] = LP.Character end
+            setLabel(combatStatus, label .. ": activated via key " .. tostring(keyCode):gsub("Enum.KeyCode.", ""))
+            print("[aimlock by Melp] " .. label .. " -> key " .. tostring(keyCode))
+            return true
+        end
+    end
+    autoOnceState[label] = nil
+    setLabel(combatStatus, label .. ": tool not found")
+    return false
+end
+
+-- ---------- Aimbot / Silent Aim / FOV ----------
+local aimbotOn = false
+local silentAimOn = false
+local silentAimMode = "FOV"
+local silentAimHeight = 0
+local aimTargetMode = "Player"
+local fovCircleOn = false
+local fovSize = 200
+local fovMode = "Middle"
+local aimRange = 500
+local aimTargetModel = nil
+local silentCachedTarget = nil
+local aimLastScan = 0
+local mobCache = {}
+local lastMobRefresh = 0
+local fovDrawing = nil
+local fovGui = nil
+local fovFrame = nil
+local silentHookInstalled = false
+local silentOldIndex = nil
+local silentMouse = nil
+local silentNamecallInstalled = false
+local silentOldNamecall = nil
+local soruSilentOn = false
+local soruSilentRange = 250
+local attackAuraOn = false
+local teleportBehideOn = false
+local teleportBehideRange = 250
+local autoSkillsOn = false
+local autoSkillsRunning = false
+local drawRedLineOn = false
+local drawSphereOn = false
+local lastBehideTime = 0
+local vizAtt0 = nil
+local vizAtt1 = nil
+local vizBeam = nil
+local vizSphere = nil
+
+local function getAimReference(cam)
+    if silentAimMode == "Mouse" or fovMode == "Mouse" then
+        local loc = UserInputService:GetMouseLocation()
+        local insetY = 0
+        local okI, inset = pcall(function() return game:GetService("GuiService"):GetGuiInset() end)
+        if okI and inset then insetY = inset.Y end
+        return Vector2.new(loc.X, loc.Y - insetY)
+    end
+    return Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+end
+
+local function isSelfModel(model)
+    return model ~= nil and LP.Character ~= nil and model == LP.Character
+end
+
+local function getModelHumanoid(model)
+    if not model then return nil end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    return hum
+end
+
+local function refreshMobCache()
+    mobCache = {}
+    lastMobRefresh = os.clock()
+    local seen = {}
+    local function addModel(o)
+        if seen[o] or isSelfModel(o) then return end
+        local hum = getModelHumanoid(o)
+        local part = o:FindFirstChild("Head") or o:FindFirstChild("HumanoidRootPart")
+        if hum and part then
+            seen[o] = true
+            mobCache[#mobCache + 1] = { model = o, part = part, hum = hum }
+        end
+    end
+    for _, fname in ipairs({ "Enemies", "Mobs" }) do
+        local folder = workspace:FindFirstChild(fname)
+        if folder then
+            local direct = 0
+            for _, o in ipairs(folder:GetChildren()) do
+                if o:IsA("Model") then
+                    direct = direct + 1
+                    addModel(o)
+                end
+            end
+            if direct == 0 then
+                local okD, descs = pcall(function() return folder:GetDescendants() end)
+                if okD and type(descs) == "table" then
+                    local checked = 0
+                    for _, o in ipairs(descs) do
+                        if o:IsA("Model") then
+                            checked = checked + 1
+                            if checked > 600 then break end
+                            addModel(o)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function getMouseHoveredCharacter()
+    local okMouse, mouse = pcall(function() return LP:GetMouse() end)
+    if not okMouse or not mouse then return nil end
+    local targetPart = nil
+    if silentHookInstalled and silentOldIndex then
+        local okT, res = pcall(silentOldIndex, mouse, "Target")
+        if okT then targetPart = res end
+    else
+        local okT, res = pcall(function() return mouse.Target end)
+        if okT then targetPart = res end
+    end
+    if not targetPart or not targetPart.Parent then return nil end
+    local cur = targetPart
+    local guard = 0
+    while cur and cur ~= game and guard < 12 do
+        guard = guard + 1
+        if cur:IsA("Model") then
+            if isSelfModel(cur) then return nil end
+            if cur:FindFirstChildOfClass("Humanoid") then return cur end
+        end
+        local okP, parent = pcall(function() return cur.Parent end)
+        if not okP then break end
+        cur = parent
+    end
+    return nil
+end
+
+local function scanAimTarget()
+    local hrp = getHRP()
+    local hum = getHum()
+    if not hrp or not hum or hum.Health <= 0 then return nil end
+    local cam = workspace.CurrentCamera
+    if not cam then return nil end
+    local ref = getAimReference(cam)
+    local wantPlayer = (aimTargetMode == "Player" or aimTargetMode == "Both")
+    local wantMob = (aimTargetMode == "Mob" or aimTargetMode == "Both")
+    local myTeam = getTeam(LP)
+    local candidates = {}
+    local seen = {}
+
+    local function eligibleByMode(c)
+        if silentAimMode == "Distance" then return true end
+        return c.pixDist <= fovSize
+    end
+
+    local function consider(model, isPlayer, playerObj)
+        if not model or seen[model] then return end
+        if isSelfModel(model) then return end
+        local mhum = getModelHumanoid(model)
+        if not mhum or mhum.Health <= 0 then return end
+        local part = model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart")
+        if not part or not part.Parent then return end
+        local dist = (part.Position - hrp.Position).Magnitude
+        if dist > aimRange then return end
+        local sv, onScreen = cam:WorldToViewportPoint(part.Position)
+        if onScreen == false then return end
+        seen[model] = true
+        local screenPos = Vector2.new(sv.X, sv.Y)
+        candidates[#candidates + 1] = {
+            model = model, part = part, pos = part.Position,
+            dist = dist, screen = screenPos,
+            pixDist = (screenPos - ref).Magnitude,
+            isPlayer = isPlayer, player = playerObj,
+        }
+    end
+
+    local function collectPlayers()
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP and p.Character and not isSelfModel(p.Character) then
+                local team = getTeam(p)
+                local sameTeam = (myTeam ~= "?" and team ~= "?" and team == myTeam)
+                if not sameTeam then
+                    consider(p.Character, true, p)
+                end
+            end
+        end
+    end
+
+    local function collectMobs()
+        if os.clock() - lastMobRefresh >= 0.5 then refreshMobCache() end
+        for _, e in ipairs(mobCache) do
+            consider(e.model, false, nil)
+        end
+    end
+
+    if wantPlayer then collectPlayers() end
+    if wantMob then collectMobs() end
+    if #candidates == 0 then
+        if not wantPlayer then collectPlayers() end
+        if not wantMob then collectMobs() end
+    end
+
+    if silentAimMode == "Mouse" then
+        local hovered = getMouseHoveredCharacter()
+        if hovered and not isSelfModel(hovered) then
+            for _, c in ipairs(candidates) do
+                if c.model == hovered and eligibleByMode(c) then
+                    aimTargetModel = c.model
+                    return c
+                end
+            end
+        end
+    end
+
+    local best = nil
+    for _, c in ipairs(candidates) do
+        if eligibleByMode(c) then
+            if not best then
+                best = c
+            elseif silentAimMode == "Distance" then
+                if c.dist < best.dist then best = c end
+            elseif c.pixDist < best.pixDist then
+                best = c
+            end
+        end
+    end
+
+    if best and aimTargetModel and best.model ~= aimTargetModel then
+        for _, c in ipairs(candidates) do
+            if c.model == aimTargetModel and eligibleByMode(c) then
+                local keep = false
+                if silentAimMode == "Distance" then
+                    keep = c.dist <= best.dist * 1.6
+                else
+                    keep = c.pixDist <= best.pixDist * 1.6 + 10
+                end
+                if keep then best = c end
+                break
+            end
+        end
+    end
+
+    aimTargetModel = best and best.model or nil
+    return best
+end
+
+local function getAimTarget()
+    local ok, res = pcall(scanAimTarget)
+    if not ok then return nil end
+    return res
+end
+
+local function hideFOVVisual()
+    if fovDrawing then pcall(function() fovDrawing.Visible = false end) end
+    if fovGui then fovGui.Enabled = false end
+end
+
+local function updateFOVVisual()
+    if not fovCircleOn then
+        hideFOVVisual()
+        return
+    end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local ref = getAimReference(cam)
+    if type(Drawing) == "table" and type(Drawing.new) == "function" then
+        if not fovDrawing then
+            local okD, obj = pcall(function() return Drawing.new("Circle") end)
+            if okD then fovDrawing = obj end
+        end
+        if fovDrawing then
+            pcall(function()
+                fovDrawing.Visible = true
+                fovDrawing.Radius = fovSize
+                fovDrawing.Position = ref
+                fovDrawing.Color = Color3.fromRGB(255, 255, 255)
+                fovDrawing.Transparency = 0.6
+                fovDrawing.Filled = false
+                fovDrawing.Thickness = 1
+            end)
+            return
+        end
+    end
+    if not fovGui then
+        local scr = Instance.new("ScreenGui")
+        scr.Name = "BFCloneFOVGui"
+        scr.ResetOnSpawn = false
+        scr.IgnoreGuiInset = true
+        local okP = pcall(function()
+            local okH, hui = pcall(function() return gethui() end)
+            if okH and hui then scr.Parent = hui else scr.Parent = PlayerGui end
+        end)
+        if not okP or not scr.Parent then scr.Parent = PlayerGui end
+        local fr = Instance.new("Frame")
+        fr.AnchorPoint = Vector2.new(0.5, 0.5)
+        fr.BackgroundTransparency = 1
+        fr.BorderSizePixel = 0
+        fr.Parent = scr
+        local st = Instance.new("UIStroke")
+        st.Color = Color3.fromRGB(255, 255, 255)
+        st.Transparency = 0.35
+        st.Thickness = 1
+        st.Parent = fr
+        local cn = Instance.new("UICorner")
+        cn.CornerRadius = UDim.new(0.5, 0)
+        cn.Parent = fr
+        fovGui = scr
+        fovFrame = fr
+    end
+    fovGui.Enabled = true
+    fovFrame.Size = UDim2.fromOffset(fovSize * 2, fovSize * 2)
+    fovFrame.Position = UDim2.fromOffset(ref.X, ref.Y)
+end
+
+local function validateSilentTarget(c)
+    if not c or not c.model then return nil end
+    if isSelfModel(c.model) then return nil end
+    if not c.model.Parent then return nil end
+    local mhum = getModelHumanoid(c.model)
+    if not mhum or mhum.Health <= 0 then return nil end
+    local hrp = getHRP()
+    if not hrp then return nil end
+    local part = c.model:FindFirstChild("HumanoidRootPart") or c.part
+    if not part or not part.Parent then return nil end
+    if LP.Character and part:IsDescendantOf(LP.Character) then return nil end
+    local dist = (part.Position - hrp.Position).Magnitude
+    if dist > aimRange then return nil end
+    if silentAimMode ~= "Distance" then
+        local cam = workspace.CurrentCamera
+        if cam then
+            local ref = getAimReference(cam)
+            local sv, onScreen = cam:WorldToViewportPoint(part.Position)
+            if onScreen == false then return nil end
+            if (Vector2.new(sv.X, sv.Y) - ref).Magnitude > fovSize then return nil end
+        end
+    end
+    return c
+end
+
+local function resolveSilentTarget()
+    if not silentAimOn then return nil end
+    if silentAimMode == "Mouse" then
+        local hovered = getMouseHoveredCharacter()
+        if hovered and not isSelfModel(hovered) then
+            local hp = Players:GetPlayerFromCharacter(hovered)
+            local isP = hp ~= nil
+            local typeOk = (isP and (aimTargetMode == "Player" or aimTargetMode == "Both"))
+                or (not isP and (aimTargetMode == "Mob" or aimTargetMode == "Both"))
+            local teamOk = true
+            if isP and hp then
+                local mt = getTeam(LP)
+                local tt = getTeam(hp)
+                if mt ~= "?" and tt ~= "?" and mt == tt then teamOk = false end
+            end
+            if typeOk and teamOk then
+                local synthetic = {
+                    model = hovered,
+                    part = hovered:FindFirstChild("Head") or hovered:FindFirstChild("HumanoidRootPart"),
+                    isPlayer = isP, player = hp,
+                }
+                local v = validateSilentTarget(synthetic)
+                if v then return v end
+            end
+        end
+    end
+    local v = validateSilentTarget(silentCachedTarget)
+    if v then return v end
+    return getAimTarget()
+end
+
+local function getSilentAimPoint(target)
+    if not target or not target.model then return nil, nil, nil end
+    if isSelfModel(target.model) then return nil, nil, nil end
+    local aimPart = target.model:FindFirstChild("HumanoidRootPart") or target.part
+    if not aimPart or not aimPart.Parent then return nil, nil, nil end
+    if LP.Character and aimPart:IsDescendantOf(LP.Character) then return nil, nil, nil end
+    local aimPos = aimPart.Position + Vector3.new(0, silentAimHeight, 0)
+    local screen = nil
+    local cam = workspace.CurrentCamera
+    if cam then
+        local okS, sv = pcall(function() return cam:WorldToViewportPoint(aimPos) end)
+        if okS and sv then screen = Vector2.new(sv.X, sv.Y) end
+    end
+    return aimPos, screen, aimPart
+end
+
+local function getCameraLockPoint(target)
+    if not target or not target.part or not target.part.Parent then return nil end
+    local part = target.part
+    local pos = part.Position
+    local okV, vel = pcall(function() return part.AssemblyLinearVelocity end)
+    if not okV or not vel or vel.Magnitude < 1 then return pos end
+    local cam = workspace.CurrentCamera
+    local dist = 0
+    if cam then dist = (pos - cam.CFrame.Position).Magnitude end
+    local leadTime = math.clamp(0.08 + dist * 0.00025, 0.08, 0.2)
+    local offset = vel * leadTime
+    local maxOffset = 12
+    if offset.Magnitude > maxOffset then
+        offset = offset.Unit * maxOffset
+    end
+    return pos + offset
+end
+
+local function uninstallSilentNamecallFallback()
+    if silentNamecallInstalled and silentOldNamecall and type(hookmetamethod) == "function" then
+        pcall(function() hookmetamethod(game, "__namecall", silentOldNamecall) end)
+    end
+    silentNamecallInstalled = false
+    silentOldNamecall = nil
+end
+
+local function installSilentNamecallFallback()
+    if silentNamecallInstalled then return true end
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return false end
+    local old
+    local ok, resultOld = pcall(function()
+        return hookmetamethod(game, "__namecall", function(self, ...)
+            local method = getnamecallmethod()
+            if silentAimOn and (method == "FireServer" or method == "InvokeServer") then
+                local okR, target = pcall(resolveSilentTarget)
+                if okR and target then
+                    local livePos = getSilentAimPoint(target)
+                    local hrp = getHRP()
+                    if hrp and livePos then
+                        local args = table.pack(...)
+                        local changed = false
+                        for i = 1, args.n do
+                            local a = args[i]
+                            if typeof(a) == "Vector3" and (a - hrp.Position).Magnitude > 20 then
+                                args[i] = livePos
+                                changed = true
+                            end
+                        end
+                        if changed then
+                            return old(self, table.unpack(args, 1, args.n))
+                        end
+                    end
+                end
+            end
+            return old(self, ...)
+        end)
+    end)
+    if not ok or resultOld == nil then return false end
+    old = resultOld
+    silentOldNamecall = old
+    silentNamecallInstalled = true
+    return true
+end
+
+local function uninstallSilentHook()
+    uninstallSilentNamecallFallback()
+    if silentHookInstalled and silentOldIndex and type(hookmetamethod) == "function" then
+        pcall(function() hookmetamethod(game, "__index", silentOldIndex) end)
+    end
+    silentHookInstalled = false
+    silentOldIndex = nil
+    silentMouse = nil
+    silentCachedTarget = nil
+end
+
+local function installSilentHook()
+    if silentHookInstalled then return true end
+    if type(hookmetamethod) ~= "function" then return false end
+    local okMouse, mouse = pcall(function() return LP:GetMouse() end)
+    if not okMouse or not mouse then return false end
+    silentMouse = mouse
+    local old
+    local ok, resultOld = pcall(function()
+        return hookmetamethod(game, "__index", function(self, key)
+            if silentAimOn and (self == silentMouse or typeof(self) == "Mouse") and (key == "Target" or key == "Hit" or key == "X" or key == "Y") then
+                local okR, target = pcall(resolveSilentTarget)
+                if okR and target then
+                    local livePos, liveScreen, livePart = getSilentAimPoint(target)
+                    if key == "Target" and livePart then
+                        return livePart
+                    elseif key == "Hit" and livePos then
+                        local camNow = workspace.CurrentCamera
+                        if camNow then
+                            return CFrame.lookAt(camNow.CFrame.Position, livePos)
+                        end
+                        return CFrame.new(livePos)
+                    elseif key == "X" and liveScreen then
+                        return liveScreen.X
+                    elseif key == "Y" and liveScreen then
+                        return liveScreen.Y
+                    end
+                end
+            end
+            return old(self, key)
+        end)
+    end)
+    if not ok or resultOld == nil then
+        silentMouse = nil
+        return false
+    end
+    old = resultOld
+    silentOldIndex = old
+    silentHookInstalled = true
+    return true
+end
+
+local function cleanupAimbot()
+    aimbotOn = false
+    silentAimOn = false
+    fovCircleOn = false
+    soruSilentOn = false
+    attackAuraOn = false
+    teleportBehideOn = false
+    autoSkillsOn = false
+    drawRedLineOn = false
+    drawSphereOn = false
+    aimTargetModel = nil
+    uninstallSilentHook()
+    if fovDrawing then
+        pcall(function() fovDrawing:Remove() end)
+        fovDrawing = nil
+    end
+    if fovGui then
+        pcall(function() fovGui:Destroy() end)
+        fovGui = nil
+        fovFrame = nil
+    end
+    if vizBeam then
+        pcall(function() vizBeam:Destroy() end)
+        vizBeam = nil
+    end
+    if vizAtt0 then
+        pcall(function() vizAtt0:Destroy() end)
+        vizAtt0 = nil
+    end
+    if vizAtt1 then
+        pcall(function() vizAtt1:Destroy() end)
+        vizAtt1 = nil
+    end
+    if vizSphere then
+        pcall(function() vizSphere:Destroy() end)
+        vizSphere = nil
+    end
+end
+
+local function getEquippedTool()
+    local ch = LP.Character
+    if not ch then return nil end
+    for _, c in ipairs(ch:GetChildren()) do
+        if c:IsA("Tool") then return c end
+    end
+    return nil
+end
+
+local function getTargetBasePart(target)
+    if not target then return nil end
+    if target.model then
+        local hrp = target.model:FindFirstChild("HumanoidRootPart")
+        if hrp then return hrp end
+    end
+    return target.part
+end
+
+local function snapBehindTarget(target)
+    local hrp = getHRP()
+    if not hrp or not target then return false end
+    local base = getTargetBasePart(target)
+    if not base or not base.Parent then return false end
+    local behind = base.CFrame * Vector3.new(0, 0, 4.5)
+    local look = target.pos or base.Position
+    if (behind - look).Magnitude < 0.1 then return false end
+    pcall(function()
+        hrp.CFrame = CFrame.lookAt(behind, look)
+    end)
+    return true
+end
+
+local function teleportBehindTarget(target)
+    if os.clock() - lastBehideTime < 0.25 then return false end
+    if snapBehindTarget(target) then
+        lastBehideTime = os.clock()
+        return true
+    end
+    return false
+end
+
+local function ensureVisualize()
+    local hrp = getHRP()
+    if not hrp then return false end
+    if not vizAtt0 or not vizAtt0.Parent then
+        vizAtt0 = Instance.new("Attachment")
+        vizAtt0.Name = "BFVizAtt0"
+        vizAtt0.Parent = hrp
+    end
+    if not vizBeam or not vizBeam.Parent then
+        vizBeam = Instance.new("Beam")
+        vizBeam.Name = "BFVizBeam"
+        vizBeam.Attachment0 = vizAtt0
+        vizBeam.Color = ColorSequence.new(Color3.fromRGB(255, 40, 40))
+        vizBeam.Width0 = 0.12
+        vizBeam.Width1 = 0.12
+        vizBeam.LightEmission = 1
+        vizBeam.FaceCamera = true
+        vizBeam.Enabled = false
+        vizBeam.Parent = hrp
+    end
+    if not vizSphere or not vizSphere.Parent then
+        vizSphere = Instance.new("Part")
+        vizSphere.Name = "BFVizSphere"
+        vizSphere.Shape = Enum.PartType.Ball
+        vizSphere.Size = Vector3.new(6, 6, 6)
+        vizSphere.Material = Enum.Material.Neon
+        vizSphere.Color = Color3.fromRGB(255, 40, 40)
+        vizSphere.Transparency = 1
+        vizSphere.Anchored = true
+        vizSphere.CanCollide = false
+        vizSphere.CanQuery = false
+        vizSphere.CanTouch = false
+        vizSphere.Parent = workspace
+    end
+    return true
+end
+
+local function hideVisualize()
+    if vizBeam then pcall(function() vizBeam.Enabled = false end) end
+    if vizSphere then pcall(function() vizSphere.Transparency = 1 end) end
+end
+
+local function updateVisualize(target)
+    if not ensureVisualize() then return end
+    local part = target and target.part
+    local hasTarget = part ~= nil and part.Parent ~= nil
+    if drawRedLineOn and hasTarget then
+        if not vizAtt1 or vizAtt1.Parent ~= part then
+            if vizAtt1 then pcall(function() vizAtt1:Destroy() end) end
+            vizAtt1 = Instance.new("Attachment")
+            vizAtt1.Name = "BFVizAtt1"
+            vizAtt1.Parent = part
+            vizBeam.Attachment1 = vizAtt1
+        end
+        vizBeam.Enabled = true
+    else
+        vizBeam.Enabled = false
+    end
+    if drawSphereOn and hasTarget then
+        vizSphere.Transparency = 0.65
+        vizSphere.Position = part.Position
+    else
+        vizSphere.Transparency = 1
+    end
+end
+
+local function startAutoSkillsLoop()
+    if autoSkillsRunning then return end
+    autoSkillsRunning = true
+    task.spawn(function()
+        local keys = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V, Enum.KeyCode.F }
+        local ki = 0
+        while autoSkillsOn and loaded do
+            ki = ki + 1
+            local key = keys[((ki - 1) % #keys) + 1]
+            if not getEquippedTool() then pcall(equipCombatTool) end
+            if getEquippedTool() and not UserInputService:GetFocusedTextBox() then
+                local okVim, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+                if okVim and vim then
+                    pcall(function()
+                        vim:SendKeyEvent(key, true, false)
+                        task.wait(0.06)
+                        vim:SendKeyEvent(key, false, false)
+                    end)
+                end
+            end
+            task.wait(0.9)
+        end
+        autoSkillsRunning = false
+    end)
+end
+
+local function attackOnce(targetPlayer)
+    local hrp = getHRP()
+    local hum = getHum()
+    local tch = targetPlayer and targetPlayer.Character
+    local thrp = tch and tch:FindFirstChild("HumanoidRootPart")
+    if not hrp or not hum or not thrp then return end
+    local dist = (hrp.Position - thrp.Position).Magnitude
+    if dist > 35 then
+        pcall(function() hum:MoveTo(thrp.Position) end)
+    else
+        pcall(function()
+            hrp.CFrame = CFrame.lookAt(hrp.Position, Vector3.new(thrp.Position.X, hrp.Position.Y, thrp.Position.Z))
+        end)
+        local tool = equipCombatTool()
+        if tool then pcall(function() tool:Activate() end) end
+    end
+end
+
+local function pickBountyTarget()
+    local myTeam = getTeam(LP)
+    local best = nil
+    local bestBounty = 0
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP then
+            local team = getTeam(p)
+            if not (myTeam ~= "?" and team == myTeam) then
+                local b = getBounty(p)
+                if b > bestBounty then
+                    bestBounty = b
+                    best = p
+                end
+            end
+        end
+    end
+    return best, bestBounty
+end
+
+local function attackTargetLoop(player, maxSec)
+    if attacking then return end
+    attacking = true
+    currentTarget = player
+    task.spawn(function()
+        local endTime = os.clock() + (maxSec or 20)
+        while loaded and attacking and currentTarget == player and os.clock() < endTime do
+            if not player.Parent then break end
+            local tch = player.Character
+            local thrp = tch and tch:FindFirstChild("HumanoidRootPart")
+            local hrp = getHRP()
+            if thrp and hrp then
+                local dist = (hrp.Position - thrp.Position).Magnitude
+                if dist > 45 then
+                    if not currentTween then flyTo(thrp.Position + Vector3.new(0, 4, 0)) end
+                else
+                    attackOnce(player)
+                end
+            end
+            task.wait(0.25)
+        end
+        attacking = false
+    end)
+end
+
+local function startAutoBountyLoop()
+    if bountyLoopRunning then return end
+    bountyLoopRunning = true
+    task.spawn(function()
+        while loaded and autoBounty do
+            local target, bounty = pickBountyTarget()
+            if target and bounty > 0 then
+                currentTarget = target
+                local tch = target.Character
+                local thrp = tch and tch:FindFirstChild("HumanoidRootPart")
+                local hrp = getHRP()
+                if thrp and hrp then
+                    local dist = (hrp.Position - thrp.Position).Magnitude
+                    if dist > 45 then
+                        if not currentTween then flyTo(thrp.Position + Vector3.new(0, 4, 0)) end
+                    else
+                        attackOnce(target)
+                    end
+                end
+            end
+            task.wait(0.25)
+        end
+        bountyLoopRunning = false
+    end)
+end
+
+-- ---------- ESP ----------
+local function clearESP()
+    for model, entry in pairs(espTracked) do
+        if entry.highlight then pcall(function() entry.highlight:Destroy() end) end
+        if entry.gui then pcall(function() entry.gui:Destroy() end) end
+        espTracked[model] = nil
+    end
+end
+
+local function ensureESP(model, hrp, color, isPlayer, playerObj)
+    if not model then return end
+    local entry = espTracked[model]
+    if not entry or not entry.highlight or not entry.highlight.Parent then
+        if entry and entry.gui then pcall(function() entry.gui:Destroy() end) end
+        local hl = Instance.new("Highlight")
+        hl.Name = "BFCloneESP"
+        hl.FillColor = color
+        hl.FillTransparency = 0.5
+        hl.OutlineColor = color
+        hl.OutlineTransparency = 0
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.Parent = model
+        entry = { highlight = hl, model = model, gui = nil, label = nil }
+        espTracked[model] = entry
+    else
+        entry.highlight.FillColor = color
+        entry.highlight.OutlineColor = color
+    end
+
+    if showESPLabels and hrp then
+        if not entry.gui or not entry.label or entry.gui.Parent ~= hrp then
+            if entry.gui then pcall(function() entry.gui:Destroy() end) end
+            local gui2 = Instance.new("BillboardGui")
+            gui2.Name = "BFCloneESPLabel"
+            gui2.Size = UDim2.new(4.5, 0, 1.35, 0)
+            gui2.StudsOffset = Vector3.new(0, 3.6, 0)
+            gui2.AlwaysOnTop = true
+            gui2.MaxDistance = 0
+            gui2.Parent = hrp
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, 0, 1, 0)
+            lbl.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+            lbl.BackgroundTransparency = 0.35
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = 13
+            lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+            lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+            lbl.TextStrokeTransparency = 0.4
+            lbl.TextWrapped = true
+            lbl.Parent = gui2
+            entry.gui = gui2
+            entry.label = lbl
+        end
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        local hp = hum and math.max(0, math.floor(hum.Health)) or 0
+        local maxhp = hum and math.max(1, math.floor(hum.MaxHealth)) or 1
+        local dist = 0
+        local lpChar = LP.Character
+        local lpHrp = lpChar and lpChar:FindFirstChild("HumanoidRootPart")
+        if lpHrp then
+            dist = math.floor((hrp.Position - lpHrp.Position).Magnitude)
+        end
+        if isPlayer and playerObj then
+            local lv = 0
+            local okLv, lvVal = pcall(function() return playerObj.Data.Level.Value end)
+            if okLv and lvVal then lv = lvVal end
+            entry.label.Text = ("%s\nLv%s  HP %s/%s  %dm\nBounty:%s"):format(playerObj.Name, tostring(lv), fmtNum(hp), fmtNum(maxhp), dist, fmtNum(getBounty(playerObj)))
+            entry.label.TextColor3 = Color3.fromRGB(255, 255, 255)
+        else
+            local disp = model.Name
+            if hum and hum.DisplayName ~= "" then disp = hum.DisplayName end
+            entry.label.Text = ("%s\nHP %s/%s  %dm"):format(disp, fmtNum(hp), fmtNum(maxhp), dist)
+            entry.label.TextColor3 = Color3.fromRGB(255, 170, 170)
+        end
+    elseif entry.gui then
+        pcall(function() entry.gui:Destroy() end)
+        entry.gui = nil
+        entry.label = nil
+    end
+end
+
+local function teamColor(team)
+    if team == "Marines" then return Color3.fromRGB(60, 140, 255) end
+    if team == "Pirates" then return Color3.fromRGB(255, 90, 60) end
+    return Color3.fromRGB(0, 220, 255)
+end
+
+local function updateESP()
+    local alive = {}
+    if playerESP then
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP and p.Character then
+                local char = p.Character
+                local hrp = char:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    local col = teamColor(getTeam(p))
+                    pcall(ensureESP, char, hrp, col, true, p)
+                    alive[char] = true
+                end
+            end
+        end
+    end
+    if enemyESP then
+        local mobColor = Color3.fromRGB(255, 60, 60)
+        local function scanModel(o)
+            if alive[o] or not o:IsA("Model") then return end
+            local hum = o:FindFirstChildOfClass("Humanoid")
+            local hrp = o:FindFirstChild("HumanoidRootPart")
+            if hum and hrp then
+                pcall(ensureESP, o, hrp, mobColor, false, nil)
+                alive[o] = true
+            end
+        end
+        for _, fname in ipairs({ "Enemies", "Mobs" }) do
+            local folder = workspace:FindFirstChild(fname)
+            if folder then
+                local directCount = 0
+                for _, o in ipairs(folder:GetChildren()) do
+                    if o:IsA("Model") then directCount = directCount + 1 end
+                    scanModel(o)
+                end
+                if directCount == 0 then
+                    local okD, descs = pcall(function() return folder:GetDescendants() end)
+                    if okD and type(descs) == "table" then
+                        local checked = 0
+                        for _, o in ipairs(descs) do
+                            if o:IsA("Model") then
+                                checked = checked + 1
+                                if checked > 600 then break end
+                                scanModel(o)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local dead = {}
+    for model in pairs(espTracked) do
+        if not alive[model] then dead[#dead + 1] = model end
+    end
+    for _, model in ipairs(dead) do
+        local entry = espTracked[model]
+        if entry then
+            if entry.highlight then pcall(function() entry.highlight:Destroy() end) end
+            if entry.gui then pcall(function() entry.gui:Destroy() end) end
+        end
+        espTracked[model] = nil
+    end
+end
+
+
+local function restoreHitboxPart(part)
+    local orig = hitboxTracked[part]
+    if not orig then return end
+    if part and part.Parent then
+        pcall(function()
+            part.Size = orig.size
+            part.CanCollide = orig.canCollide
+            part.Massless = orig.massless
+        end)
+    end
+    hitboxTracked[part] = nil
+end
+
+local function restoreAllHitbox()
+    local parts = {}
+    for part in pairs(hitboxTracked) do parts[#parts + 1] = part end
+    for _, part in ipairs(parts) do restoreHitboxPart(part) end
+end
+
+local function expandHitboxPart(part)
+    if not part or not part.Parent then return end
+    if LP.Character and part:IsDescendantOf(LP.Character) then return end
+    if not hitboxTracked[part] then
+        hitboxTracked[part] = { size = part.Size, canCollide = part.CanCollide, massless = part.Massless }
+    end
+    local s = math.clamp(hitboxSize, 3, 40)
+    pcall(function()
+        part.Size = Vector3.new(s, s, s)
+        part.CanCollide = false
+        part.Massless = true
+    end)
+end
+
+local function updateHitbox()
+    local aliveParts = {}
+    local function considerHitbox(model)
+        if not model or isSelfModel(model) then return end
+        local hum = getModelHumanoid(model)
+        if not hum or hum.Health <= 0 then return end
+        local hrp = model:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            expandHitboxPart(hrp)
+            aliveParts[hrp] = true
+        end
+    end
+    local wantPlayer = (aimTargetMode == "Player" or aimTargetMode == "Both")
+    local wantMob = (aimTargetMode == "Mob" or aimTargetMode == "Both")
+    local myTeam = getTeam(LP)
+    if wantPlayer then
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP and p.Character then
+                local team = getTeam(p)
+                local sameTeam = (myTeam ~= "?" and team ~= "?" and team == myTeam)
+                if not sameTeam then considerHitbox(p.Character) end
+            end
+        end
+    end
+    if wantMob then
+        if os.clock() - lastMobRefresh >= 0.5 then refreshMobCache() end
+        for _, e in ipairs(mobCache) do considerHitbox(e.model) end
+    end
+    local stale = {}
+    for part in pairs(hitboxTracked) do
+        if not aliveParts[part] then stale[#stale + 1] = part end
+    end
+    for _, part in ipairs(stale) do restoreHitboxPart(part) end
+end
+
+local function restoreCollide()
+    for part, v in pairs(savedCollide) do
+        if part and part.Parent then pcall(function() part.CanCollide = v end) end
+    end
+    savedCollide = {}
+end
+
+local function playMacro()
+    if #macroEvents == 0 then
+        setLabel(macroStatus, "Macro is empty - record something first")
+        return
+    end
+    if macroPlaying then return end
+    task.spawn(function()
+        macroPlaying = true
+        setLabel(macroStatus, "Playing macro... (" .. #macroEvents .. " events)")
+        local vim = nil
+        pcall(function() vim = game:GetService("VirtualInputManager") end)
+        local startClock = os.clock()
+        local t0 = macroEvents[1].time
+        for _, ev in ipairs(macroEvents) do
+            if not loaded or macroRecording then break end
+            local waitTime = ev.time - t0 - (os.clock() - startClock)
+            if waitTime > 0 then task.wait(waitTime) end
+            if ev.type == "key" and vim then
+                pcall(function() vim:SendKeyEvent(true, ev.key, false, game) end)
+                task.wait(0.05)
+                pcall(function() vim:SendKeyEvent(false, ev.key, false, game) end)
+            elseif ev.type == "mouse" and vim then
+                pcall(function() vim:SendMouseButtonEvent(ev.x, ev.y, 0, true, game, 0) end)
+                task.wait(0.05)
+                pcall(function() vim:SendMouseButtonEvent(ev.x, ev.y, 0, false, game, 0) end)
+            end
+        end
+        macroPlaying = false
+        setLabel(macroStatus, "Macro playback finished")
+    end)
+end
+
+-- ---------- Macro แบบบล็อก (เข้ากันได้กับโปรไฟล์ Default.json) ----------
+local HttpService = game:GetService("HttpService")
+local macroBlocks = {
+    { Enabled = true, M1Weapon = "Gun", M1After = false, Skill = "None", JumpsAfter = 0, CastMode = "Tap", M1Attacks = 1, HoldDuration = 0.5, Weapon = "None" },
+}
+local selectedBlockIndex = 1
+local playingBlocks = false
+
+local function normalizeBlock(b)
+    if type(b) ~= "table" then b = {} end
+    local w = tostring(b.Weapon or "None")
+    local mw = tostring(b.M1Weapon or "Gun")
+    local sk = tostring(b.Skill or "None")
+    local cm = tostring(b.CastMode or "Tap")
+    if cm ~= "Hold" then cm = "Tap" end
+    return {
+        Enabled = type(b.Enabled) == "boolean" and b.Enabled or true,
+        M1Weapon = mw,
+        M1After = type(b.M1After) == "boolean" and b.M1After or false,
+        Skill = sk,
+        JumpsAfter = math.clamp(math.floor(tonumber(b.JumpsAfter) or 0), 0, 10),
+        CastMode = cm,
+        M1Attacks = math.clamp(math.floor(tonumber(b.M1Attacks) or 1), 0, 30),
+        HoldDuration = math.clamp(tonumber(b.HoldDuration) or 0.5, 0, 5),
+        Weapon = w,
+    }
+end
+
+local function equipWeaponCategory(cat)
+    cat = tostring(cat or "None")
+    if cat == "" or lower(cat) == "none" then
+        local ch = LP.Character
+        return ch and ch:FindFirstChildOfClass("Tool") or nil
+    end
+    local map = {
+        Melee = { "Godhuman", "Sanguine Art", "Sharkman Karate", "Electric Claw", "Superhuman", "Dragon Talon", "Death Step", "Water Kung Fu", "Dark Step", "Black Leg" },
+        Sword = { "Sword", "Katana", "Blade", "Trident", "Bisento", "Canvander", "Rengoku", "Yama", "Tushita", "Wando", "Cursed Dual", "Hallow Scythe", "True Triple", "Pole" },
+        Gun = { "Gun", "Pistol", "Shotgun", "Rifle", "Musket", "Bazooka", "Cannon", "Flintlock", "Soul Guitar", "Serpent Bow" },
+        Fruit = { "Dragon", "Kitsune", "Leopard", "Yeti", "Dough", "Flame", "Ice", "Light", "Dark", "Magma", "Quake", "Sand", "Portal", "Pain", "Blizzard", "Sound", "Spider", "Shadow", "Venom", "Gravity", "Mammoth", "Control", "Buddha" },
+    }
+    local keywords = map[cat]
+    if not keywords then
+        keywords = { cat }
+    end
+    return equipToolByKeywords(keywords)
+end
+
+local function castBlockSkill(block)
+    local skill = trim(tostring(block.Skill or "None"))
+    if skill == "" or lower(skill) == "none" then return end
+    local okKey, keyEnum = pcall(function() return Enum.KeyCode[skill] end)
+    local vim = nil
+    pcall(function() vim = game:GetService("VirtualInputManager") end)
+    if okKey and keyEnum and vim then
+        pcall(function() vim:SendKeyEvent(true, keyEnum, false, game) end)
+        if block.CastMode == "Hold" then
+            task.wait(math.clamp(tonumber(block.HoldDuration) or 0.5, 0, 5))
+        else
+            task.wait(0.06)
+        end
+        pcall(function() vim:SendKeyEvent(false, keyEnum, false, game) end)
+        return
+    end
+    local tool = equipToolByKeywords({ skill })
+    if tool then
+        pcall(function() tool:Activate() end)
+        if block.CastMode == "Hold" then
+            task.wait(math.clamp(tonumber(block.HoldDuration) or 0.5, 0, 5))
+        end
+    end
+end
+
+local function doBlockM1(block)
+    local count = math.clamp(math.floor(tonumber(block.M1Attacks) or 0), 0, 30)
+    for _ = 1, count do
+        if not loaded or not playingBlocks then return end
+        local ch = LP.Character
+        local tool = ch and ch:FindFirstChildOfClass("Tool") or nil
+        if tool then
+            pcall(function() tool:Activate() end)
+        else
+            pcall(function()
+                local vim = game:GetService("VirtualInputManager")
+                local cam = workspace.CurrentCamera
+                local center = cam and cam.ViewportSize / 2 or Vector2.new(400, 300)
+                vim:SendMouseButtonEvent(center.X, center.Y, 0, true, game, 0)
+                task.wait(0.05)
+                vim:SendMouseButtonEvent(center.X, center.Y, 0, false, game, 0)
+            end)
+        end
+        task.wait(0.18)
+    end
+end
+
+local function playMacroBlocks()
+    if playingBlocks then return end
+    if #macroBlocks == 0 then
+        setLabel(macroStatus, "No blocks - ADD BLOCK first")
+        return
+    end
+    task.spawn(function()
+        playingBlocks = true
+        setLabel(macroStatus, "Playing macro blocks... (" .. #macroBlocks .. " blocks)")
+        for idx, block in ipairs(macroBlocks) do
+            if not loaded or not playingBlocks then break end
+            if block.Enabled then
+                if not block.M1After then
+                    equipWeaponCategory(block.M1Weapon)
+                    doBlockM1(block)
+                end
+                equipWeaponCategory(block.Weapon)
+                task.wait(0.15)
+                castBlockSkill(block)
+                if block.M1After then
+                    equipWeaponCategory(block.M1Weapon)
+                    doBlockM1(block)
+                end
+                local jumps = math.clamp(math.floor(tonumber(block.JumpsAfter) or 0), 0, 10)
+                for _ = 1, jumps do
+                    if not playingBlocks then break end
+                    pcall(function()
+                        local vim = game:GetService("VirtualInputManager")
+                        vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+                        task.wait(0.05)
+                        vim:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+                    end)
+                    task.wait(0.08)
+                end
+                setLabel(macroStatus, ("Running block %d/%d done"):format(idx, #macroBlocks))
+            end
+            task.wait(0.1)
+        end
+        playingBlocks = false
+        if loaded then setLabel(macroStatus, "Macro blocks finished") end
+    end)
+end
+
+
+-- ============================================================
+-- GUI (Melp Library แทน GUI เดิมทั้งหมด - เมนู/ฟังก์ชันเดิมคงครบทุกหน้า)
+-- ============================================================
+if getgenv().loaded then
+    pcall(function() if getgenv().library then getgenv().library:unload_menu() end end)
+end
+
+getgenv().loaded = true
+
+local MelpLib
+do
+-- Variables
+local uis = game:GetService("UserInputService")
+local players = game:GetService("Players")
+local ws = game:GetService("Workspace")
+local rs = game:GetService("ReplicatedStorage")
+local http_service = game:GetService("HttpService")
+local gui_service = game:GetService("GuiService")
+local lighting = game:GetService("Lighting")
+local run = game:GetService("RunService")
+local stats = game:GetService("Stats")
+local coregui = game:GetService("CoreGui")
+local debris = game:GetService("Debris")
+local tween_service = game:GetService("TweenService")
+local sound_service = game:GetService("SoundService")
+
+local vec2 = Vector2.new
+local vec3 = Vector3.new
+local dim2 = UDim2.new
+local dim = UDim.new
+local rect = Rect.new
+local cfr = CFrame.new
+local empty_cfr = cfr()
+local point_object_space = empty_cfr.PointToObjectSpace
+local angle = CFrame.Angles
+local dim_offset = UDim2.fromOffset
+
+local color = Color3.new
+local rgb = Color3.fromRGB
+local hex = Color3.fromHex
+local hsv = Color3.fromHSV
+local rgbseq = ColorSequence.new
+local rgbkey = ColorSequenceKeypoint.new
+local numseq = NumberSequence.new
+local numkey = NumberSequenceKeypoint.new
+
+local camera = ws.CurrentCamera
+local lp = players.LocalPlayer
+local mouse = lp:GetMouse()
+local gui_offset = gui_service:GetGuiInset().Y
+
+local max = math.max
+local floor = math.floor
+local min = math.min
+local abs = math.abs
+local noise = math.noise
+local rad = math.rad
+local random = math.random
+local pow = math.pow
+local sin = math.sin
+local pi = math.pi
+local tan = math.tan
+local atan2 = math.atan2
+local clamp = math.clamp
+
+local insert = table.insert
+local find = table.find
+local remove = table.remove
+local concat = table.concat
+
+-- ============================================================
+--  Melp GUI Library (จากโค้ด priv9 ที่ส่งมา - แก้บั๊กที่รันพังให้แล้ว)
+--  window -> tab -> column -> section -> toggle/list/slider/dropdown/colorpicker/textbox/keybind/button
+--  ค่าต่าง ๆ เก็บใน getgenv().melpflags | config เก็บในโฟลเดอร์ melp/configs
+-- ============================================================
+
+-- Library init
+getgenv().library = {
+    directory = "melp",
+    folders = {
+        "/fonts",
+        "/configs",
+    },
+    flags = {},
+    config_flags = {},
+
+    connections = {},
+    notifications = {},
+    playerlist_data = {
+        players = {},
+        player = {},
+    },
+    colorpicker_open = false,
+    gui = nil,
+    sgui = nil,
+    gradient = nil,
+    current_element_open = nil,
+    config_holder = nil,
+    watermark_outline = nil,
+}
+local library = getgenv().library
+library.__index = library
+getgenv().melpflags = library.flags
+
+local themes = {
+    preset = {
+        outline = rgb(10, 10, 10),
+        inline = rgb(35, 35, 35),
+        text = rgb(180, 180, 180),
+        text_outline = rgb(0, 0, 0),
+        background = rgb(20, 20, 20),
+        ["1"] = hex("#245771"),
+        ["2"] = hex("#215D63"),
+        ["3"] = hex("#1E6453"),
+    },
+
+    utility = {
+        inline = {
+            BackgroundColor3 = {}
+        },
+        text = {
+            TextColor3 = {}
+        },
+        text_outline = {
+            Color = {}
+        },
+        ["1"] = {
+            BackgroundColor3 = {},
+            TextColor3 = {},
+            ImageColor3 = {},
+            ScrollBarImageColor3 = {}
+        },
+        ["2"] = {
+            BackgroundColor3 = {},
+            TextColor3 = {},
+            ImageColor3 = {},
+            ScrollBarImageColor3 = {}
+        },
+        ["3"] = {
+            BackgroundColor3 = {},
+            TextColor3 = {},
+            ImageColor3 = {},
+            ScrollBarImageColor3 = {}
+        },
+    }
+}
+
+local keys = {
+    [Enum.KeyCode.LeftShift] = "LS",
+    [Enum.KeyCode.RightShift] = "RS",
+    [Enum.KeyCode.LeftControl] = "LC",
+    [Enum.KeyCode.RightControl] = "RC",
+    [Enum.KeyCode.Insert] = "INS",
+    [Enum.KeyCode.Backspace] = "BS",
+    [Enum.KeyCode.Return] = "Ent",
+    [Enum.KeyCode.LeftAlt] = "LA",
+    [Enum.KeyCode.RightAlt] = "RA",
+    [Enum.KeyCode.CapsLock] = "CAPS",
+    [Enum.KeyCode.One] = "1",
+    [Enum.KeyCode.Two] = "2",
+    [Enum.KeyCode.Three] = "3",
+    [Enum.KeyCode.Four] = "4",
+    [Enum.KeyCode.Five] = "5",
+    [Enum.KeyCode.Six] = "6",
+    [Enum.KeyCode.Seven] = "7",
+    [Enum.KeyCode.Eight] = "8",
+    [Enum.KeyCode.Nine] = "9",
+    [Enum.KeyCode.Zero] = "0",
+    [Enum.KeyCode.KeypadOne] = "Num1",
+    [Enum.KeyCode.KeypadTwo] = "Num2",
+    [Enum.KeyCode.KeypadThree] = "Num3",
+    [Enum.KeyCode.KeypadFour] = "Num4",
+    [Enum.KeyCode.KeypadFive] = "Num5",
+    [Enum.KeyCode.KeypadSix] = "Num6",
+    [Enum.KeyCode.KeypadSeven] = "Num7",
+    [Enum.KeyCode.KeypadEight] = "Num8",
+    [Enum.KeyCode.KeypadNine] = "Num9",
+    [Enum.KeyCode.KeypadZero] = "Num0",
+    [Enum.KeyCode.Minus] = "-",
+    [Enum.KeyCode.Equals] = "=",
+    [Enum.KeyCode.Tilde] = "~",
+    [Enum.KeyCode.LeftBracket] = "[",
+    [Enum.KeyCode.RightBracket] = "]",
+    [Enum.KeyCode.RightParenthesis] = ")",
+    [Enum.KeyCode.LeftParenthesis] = "(",
+    [Enum.KeyCode.Semicolon] = ",",
+    [Enum.KeyCode.Quote] = "'",
+    [Enum.KeyCode.BackSlash] = "\\",
+    [Enum.KeyCode.Comma] = ",",
+    [Enum.KeyCode.Period] = ".",
+    [Enum.KeyCode.Slash] = "/",
+    [Enum.KeyCode.Asterisk] = "*",
+    [Enum.KeyCode.Plus] = "+",
+    [Enum.KeyCode.Period] = ".",
+    [Enum.KeyCode.Backquote] = "`",
+    [Enum.UserInputType.MouseButton1] = "MB1",
+    [Enum.UserInputType.MouseButton2] = "MB2",
+    [Enum.UserInputType.MouseButton3] = "MB3",
+    [Enum.KeyCode.Escape] = "ESC",
+    [Enum.KeyCode.Space] = "SPC",
+}
+
+if makefolder then
+    pcall(function()
+        for _, path in next, library.folders do
+            makefolder(library.directory .. path)
+        end
+    end)
+end
+
+local flags = library.flags
+local config_flags = library.config_flags
+
+-- Font importing system (โหลดฟอนต์ภายนอกถ้า executor รองรับ ไม่งั้นใช้ฟอนต์ในเกมแทน)
+local fonts = {}
+local function font_fallback()
+    local ok1, f1 = pcall(function() return Font.fromEnum(Enum.Font.GothamBold) end)
+    local ok2, f2 = pcall(function() return Font.fromEnum(Enum.Font.Gotham) end)
+    fonts["TahomaBold"] = ok1 and f1 or Enum.Font.GothamBold
+    fonts["ProggyClean"] = ok2 and f2 or Enum.Font.Gotham
+end
+local okFonts = pcall(function()
+    local function Register_Font(Name, Weight, Style, Asset)
+        if not isfile(Asset.Id) then
+            writefile(Asset.Id, Asset.Font)
+        end
+
+        if isfile(Name .. ".font") then
+            delfile(Name .. ".font")
+        end
+
+        local Data = {
+            name = Name,
+            faces = {
+                {
+                    name = "Regular",
+                    weight = Weight,
+                    style = Style,
+                    assetId = getcustomasset(Asset.Id),
+                },
+            },
+        }
+
+        writefile(Name .. ".font", game:GetService("HttpService"):JSONEncode(Data))
+
+        return getcustomasset(Name .. ".font")
+    end
+
+    local ProggyTiny = Register_Font("ProggyTiny", 200, "Normal", {
+        Id = "ProggyTiny.ttf",
+        Font = game:HttpGet("https://github.com/i77lhm/storage/raw/refs/heads/main/fonts/tahoma_bold.ttf"),
+    })
+
+    local ProggyClean = Register_Font("ProggyClean", 200, "normal", {
+        Id = "ProggyClean.ttf",
+        Font = game:HttpGet("https://github.com/i77lhm/storage/raw/refs/heads/main/fonts/ProggyClean.ttf")
+    })
+
+    fonts = {
+        ["TahomaBold"] = Font.new(ProggyTiny, Enum.FontWeight.Regular, Enum.FontStyle.Normal),
+        ["ProggyClean"] = Font.new(ProggyClean, Enum.FontWeight.Regular, Enum.FontStyle.Normal),
+    }
+end)
+if not okFonts or not fonts["TahomaBold"] then
+    font_fallback()
+end
+
+-- Library functions
+-- Misc functions
+function library:tween(obj, properties)
+    local tween = tween_service:Create(obj, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut, 0, false, 0), properties):Play()
+    return tween
+end
+
+function library:close_current_element(cfg)
+    local path = library.current_element_open
+
+    if path then
+        path.set_visible(false)
+        path.open = false
+    end
+end
+
+local function gui_parent()
+    local okH, hui = pcall(function() return gethui() end)
+    if okH and hui then return hui end
+    local okC, core = pcall(function() return game:GetService("CoreGui") end)
+    if okC and core then return core end
+    return lp:WaitForChild("PlayerGui")
+end
+library.gui_parent = gui_parent
+
+function library:resizify(frame)
+    local Frame = Instance.new("TextButton")
+    Frame.Position = dim2(1, -10, 1, -10)
+    Frame.BorderColor3 = rgb(0, 0, 0)
+    Frame.Size = dim2(0, 10, 0, 10)
+    Frame.BorderSizePixel = 0
+    Frame.BackgroundColor3 = rgb(255, 255, 255)
+    Frame.Parent = frame
+    Frame.BackgroundTransparency = 1
+    Frame.Text = ""
+
+    local resizing = false
+    local start_size
+    local start
+    local og_size = frame.Size
+
+    Frame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            resizing = true
+            start = input.Position
+            start_size = frame.Size
+        end
+    end)
+
+    Frame.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            resizing = false
+        end
+    end)
+
+    library:connection(uis.InputChanged, function(input, game_event)
+        if resizing and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local viewport_x = camera.ViewportSize.X
+            local viewport_y = camera.ViewportSize.Y
+
+            local current_size = dim2(
+                start_size.X.Scale,
+                math.clamp(
+                    start_size.X.Offset + (input.Position.X - start.X),
+                    og_size.X.Offset,
+                    viewport_x
+                ),
+                start_size.Y.Scale,
+                math.clamp(
+                    start_size.Y.Offset + (input.Position.Y - start.Y),
+                    og_size.Y.Offset,
+                    viewport_y
+                )
+            )
+            frame.Size = current_size
+        end
+    end)
+end
+
+function library:mouse_in_frame(uiobject)
+    local loc = uis:GetMouseLocation()
+    local my = loc.Y - gui_offset
+    local y_cond = uiobject.AbsolutePosition.Y <= my and my <= uiobject.AbsolutePosition.Y + uiobject.AbsoluteSize.Y
+    local x_cond = uiobject.AbsolutePosition.X <= loc.X and loc.X <= uiobject.AbsolutePosition.X + uiobject.AbsoluteSize.X
+
+    return (y_cond and x_cond)
+end
+
+library.lerp = function(start, finish, t)
+    t = t or 1 / 8
+
+    return start * (1 - t) + finish * t
+end
+
+function library:draggify(frame)
+    local dragging = false
+    local start_size = frame.Position
+    local start
+
+    frame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            start = input.Position
+            start_size = frame.Position
+        end
+    end)
+
+    frame.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+
+    library:connection(uis.InputChanged, function(input, game_event)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local viewport_x = camera.ViewportSize.X
+            local viewport_y = camera.ViewportSize.Y
+            local gui_insetY = gui_offset
+
+            local current_position = dim2(
+                0,
+                clamp(
+                    start_size.X.Offset + (input.Position.X - start.X),
+                    0,
+                    math.max(0, viewport_x - frame.Size.X.Offset)
+                ),
+                0,
+                math.clamp(
+                    start_size.Y.Offset + (input.Position.Y - start.Y),
+                    0,
+                    math.max(0, viewport_y + gui_insetY - frame.Size.Y.Offset)
+                )
+            )
+
+            frame.Position = current_position
+        end
+    end)
+end
+
+function library:convert(str)
+    local values = {}
+
+    for value in string.gmatch(str, "[^,]+") do
+        insert(values, tonumber(value))
+    end
+
+    if #values == 4 then
+        return table.unpack(values)
+    else
+        return
+    end
+end
+
+function library:convert_enum(enum)
+    local enum_parts = {}
+
+    for part in string.gmatch(enum, "[%w_]+") do
+        insert(enum_parts, part)
+    end
+
+    local enum_table = Enum
+    for i = 2, #enum_parts do
+        local enum_item = enum_table[enum_parts[i]]
+
+        enum_table = enum_item
+    end
+
+    return enum_table
+end
+
+function library:update_config_list()
+    if not library.config_holder then
+        return
+    end
+    if type(listfiles) ~= "function" then
+        return
+    end
+
+    local list = {}
+
+    for idx, file in listfiles(library.directory .. "/configs") do
+        local name = file:gsub(library.directory .. "/configs\\", ""):gsub(".cfg", ""):gsub(library.directory .. "\\configs\\", "")
+        list[#list + 1] = name
+    end
+
+    library.config_holder.refresh_options(list)
+end
+
+function library:get_config()
+    local Config = {}
+
+    for k, v in flags do
+        if type(v) == "table" and v.key then
+            Config[k] = {active = v.active, mode = v.mode, key = tostring(v.key)}
+        elseif type(v) == "table" and v["Transparency"] and v["Color"] then
+            Config[k] = {Transparency = v["Transparency"], Color = v["Color"]:ToHex()}
+        else
+            Config[k] = v
+        end
+    end
+
+    return http_service:JSONEncode(Config)
+end
+
+function library:load_config(config_json)
+    local config = http_service:JSONDecode(config_json)
+
+    for k, v in next, config do
+        local function_set = library.config_flags[k]
+
+        if k == "config_name_list" then
+            continue
+        end
+
+        if function_set then
+            if type(v) == "table" and v["Transparency"] and v["Color"] then
+                function_set(hex(v["Color"]), v["Transparency"])
+            elseif type(v) == "table" and v["active"] then
+                function_set(v)
+            else
+                function_set(v)
+            end
+        end
+    end
+end
+
+function library:round(number, float)
+    local multiplier = 1 / (float or 1)
+
+    return floor(number * multiplier + 0.5) / multiplier
+end
+
+function library:apply_theme(instance, theme, property)
+    if instance == nil then return end
+    if not themes.utility[theme] then return end
+    if not themes.utility[theme][property] then return end
+    insert(themes.utility[theme][property], instance)
+end
+
+function library:update_theme(theme, color)
+    for _, property in themes.utility[theme] do
+
+        for m, object in property do
+            if object[_] == themes.preset[theme] then
+                object[_] = color
+            end
+        end
+    end
+
+    themes.preset[theme] = color
+end
+
+function library:connection(signal, callback)
+    local connection = signal:Connect(callback)
+
+    insert(library.connections, connection)
+
+    return connection
+end
+
+function library:apply_stroke(parent)
+    local STROKE = library:create("UIStroke", {
+        Parent = parent,
+        Color = themes.preset.text_outline,
+        LineJoinMode = Enum.LineJoinMode.Miter
+    })
+
+    library:apply_theme(STROKE, "text_outline", "Color")
+end
+
+function library:create(instance, options)
+    local ins = Instance.new(instance)
+
+    for prop, value in next, options do
+        pcall(function() ins[prop] = value end)
+    end
+
+    if instance == "TextLabel" or instance == "TextButton" or instance == "TextBox" then
+        library:apply_theme(ins, "text", "TextColor3")
+        library:apply_stroke(ins)
+    end
+
+    return ins
+end
+
+function library:unload_menu()
+    if library.gui then
+        pcall(function() library.gui:Destroy() end)
+    end
+
+    for index, connection in next, library.connections do
+        pcall(function() connection:Disconnect() end)
+        connection = nil
+    end
+
+    if library.sgui and library.sgui ~= library.gui then
+        pcall(function() library.sgui:Destroy() end)
+    end
+
+    library.gui = nil
+    library.sgui = nil
+end
+--
+
+-- Library element functions
+function library:window(properties)
+    local cfg = {
+        name = properties.name or properties.Name or "Melp",
+        size = properties.size or properties.Size or dim2(0, 760, 0, 520),
+        selected_tab = nil
+    }
+
+    library.gui = library:create("ScreenGui", {
+        Parent = gui_parent(),
+        Name = "MelpGui",
+        Enabled = true,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        IgnoreGuiInset = true,
+    })
+
+    -- Window
+        local window_outline = library:create("Frame", {
+            Parent = library.gui;
+            Position = dim2(0.5, -cfg.size.X.Offset / 2, 0.5, -cfg.size.Y.Offset / 2);
+            BorderColor3 = rgb(0, 0, 0);
+            Size = cfg.size;
+            BorderSizePixel = 0;
+            BackgroundColor3 = rgb(255, 255, 255)
+        });
+        cfg.main_outline = window_outline
+
+        library:resizify(window_outline)
+        library:draggify(window_outline)
+
+        local title_holder = library:create("Frame", {
+            Parent = window_outline;
+            BackgroundTransparency = 0.800000011920929;
+            Position = dim2(0, 2, 0, 2);
+            BorderColor3 = rgb(0, 0, 0);
+            Size = dim2(1, -4, 0, 20);
+            BorderSizePixel = 0;
+            BackgroundColor3 = rgb(0, 0, 0)
+        });
+
+        local ui_title = library:create("TextLabel", {
+            FontFace = fonts["TahomaBold"];
+            TextColor3 = rgb(255, 255, 255);
+            BorderColor3 = rgb(0, 0, 0);
+            Text = cfg.name;
+            Parent = title_holder;
+            BackgroundTransparency = 1;
+            Size = dim2(1, 0, 1, 0);
+            BorderSizePixel = 0;
+            TextSize = 12;
+            BackgroundColor3 = rgb(255, 255, 255)
+        });
+
+        library.gradient = library:create("UIGradient", {
+            Color = rgbseq{
+                rgbkey(0, themes.preset["1"]),
+                rgbkey(0.5, themes.preset["2"]),
+                rgbkey(1, themes.preset["3"]),
+            };
+            Parent = window_outline
+        });
+
+        local tab_button_holder = library:create("Frame", {
+            AnchorPoint = vec2(0, 1);
+            Parent = window_outline;
+            BackgroundTransparency = 0.800000011920929;
+            Position = dim2(0, 2, 1, -2);
+            BorderColor3 = rgb(0, 0, 0);
+            Size = dim2(1, -4, 0, 20);
+            BorderSizePixel = 0;
+            BackgroundColor3 = rgb(0, 0, 0)
+        }); cfg.tab_button_holder = tab_button_holder
+
+        library:create("UIListLayout", {
+            VerticalAlignment = Enum.VerticalAlignment.Center;
+            FillDirection = Enum.FillDirection.Horizontal;
+            HorizontalAlignment = Enum.HorizontalAlignment.Center;
+            HorizontalFlex = Enum.UIFlexAlignment.Fill;
+            Parent = tab_button_holder;
+            SortOrder = Enum.SortOrder.LayoutOrder;
+            VerticalFlex = Enum.UIFlexAlignment.Fill
+        });
+    --
+
+    return setmetatable(cfg, library)
+end
+
+function library:tab(properties)
+    local cfg = {
+        name = properties.name or "visuals",
+        count = 0
+    }
+
+    -- Instances
+        -- Tab Button
+            local tab_button = library:create("TextButton", {
+                FontFace = fonts["ProggyClean"];
+                TextColor3 = rgb(170, 170, 170);
+                BorderColor3 = rgb(0, 0, 0);
+                Text = cfg.name;
+                Parent = self.tab_button_holder;
+                BackgroundTransparency = 1;
+                BorderSizePixel = 0;
+                AutomaticSize = Enum.AutomaticSize.XY;
+                TextSize = 12;
+                BackgroundColor3 = rgb(255, 255, 255)
+            });
+        --
+
+        -- Page
+            local Page = library:create("Frame", {
+                Parent = self.main_outline;
+                BackgroundTransparency = 0.6;
+                Position = dim2(0, 2, 0, 24);
+                BorderColor3 = rgb(0, 0, 0);
+                Size = dim2(1, -4, 1, -48);
+                BorderSizePixel = 0;
+                BackgroundColor3 = rgb(0, 0, 0),
+                Visible = false,
+            }); cfg.page = Page
+
+            library:create("UIListLayout", {
+                FillDirection = Enum.FillDirection.Horizontal;
+                HorizontalFlex = Enum.UIFlexAlignment.Fill;
+                Parent = Page;
+                Padding = dim(0, 2);
+                SortOrder = Enum.SortOrder.LayoutOrder;
+                VerticalFlex = Enum.UIFlexAlignment.Fill
+            });
+
+            library:create("UIPadding", {
+                PaddingTop = dim(0, 2);
+                PaddingBottom = dim(0, 2);
+                Parent = Page;
+                PaddingRight = dim(0, 2);
+                PaddingLeft = dim(0, 2)
+            });
+        --
+    --
+
+    function cfg.open_tab()
+        local selected_tab = self.selected_tab
+
+        if selected_tab then
+            selected_tab[1].Visible = false
+            selected_tab[2].TextColor3 = rgb(170, 170, 170)
+
+            selected_tab = nil
+        end
+
+        Page.Visible = true
+        tab_button.TextColor3 = rgb(255, 255, 255)
+
+        self.selected_tab = {Page, tab_button}
+    end
+
+    tab_button.MouseButton1Down:Connect(function()
+        cfg.open_tab()
+    end)
+
+    if not self.selected_tab then
+        cfg.open_tab(true)
+    end
+
+    return setmetatable(cfg, library)
+end
+
+local notifications = {notifs = {}}
+
+library.sgui = library:create("ScreenGui", {
+    Name = "MelpOverlay",
+    Parent = gui_parent()
+})
+
+function notifications:refresh_notifs()
+    local keys_list = {}
+    for i in pairs(notifications.notifs) do
+        keys_list[#keys_list + 1] = i
+    end
+    table.sort(keys_list)
+    for n, i in ipairs(keys_list) do
+        local v = notifications.notifs[i]
+        if v then
+            tween_service:Create(v, TweenInfo.new(1, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out), {Position = dim_offset(50, 50 + ((n - 1) * 30))}):Play()
+        end
+    end
+end
+
+function notifications:fade(path, is_fading)
+    local fading = is_fading and 1 or 0
+    pcall(function() path.BackgroundTransparency = fading end)
+
+    for _, instance in path:GetDescendants() do
+        if not instance:IsA("GuiObject") then
+            if instance:IsA("UIStroke") then
+                pcall(function() instance.Transparency = fading end)
+            end
+
+            continue
+        end
+
+        if instance:IsA("TextLabel") then
+            pcall(function() instance.TextTransparency = fading end)
+        elseif instance:IsA("Frame") then
+            pcall(function() instance.BackgroundTransparency = fading end)
+        end
+    end
+end
+
+function notifications:create_notification(options)
+    local cfg = {
+        name = options.name or "notification",
+    }
+
+    -- Instances
+        local outline = library:create("Frame", {
+            Parent = library.sgui;
+            Position = dim_offset(-50, 50);
+            BorderColor3 = rgb(0, 0, 0);
+            Size = dim2(0, 0, 0, 24);
+            BorderSizePixel = 0;
+            AutomaticSize = Enum.AutomaticSize.X;
+            BackgroundColor3 = rgb(255, 255, 255)
+        });
+
+        local dark = library:create("Frame", {
+            Parent = outline;
+            BackgroundTransparency = 1;
+            Position = dim2(0, 2, 0, 2);
+            BorderColor3 = rgb(0, 0, 0);
+            Size = dim2(1, -4, 1, -4);
+            BorderSizePixel = 0;
+            BackgroundColor3 = rgb(0, 0, 0)
+        });
+
+        library:create("UIPadding", {
+            PaddingTop = dim(0, 7);
+            PaddingBottom = dim(0, 6);
+            Parent = dark;
+            PaddingRight = dim(0, 7);
+            PaddingLeft = dim(0, 4)
+        });
+
+        library:create("TextLabel", {
+            FontFace = fonts["ProggyClean"];
+            TextColor3 = rgb(255, 255, 255);
+            BorderColor3 = rgb(0, 0, 0);
+            Text = cfg.name;
+            Parent = dark;
+            Size = dim2(0, 0, 1, 0);
+            Position = dim2(0, 1, 0, -1);
+            BackgroundTransparency = 1;
+            TextXAlignment = Enum.TextXAlignment.Left;
+            BorderSizePixel = 0;
+            AutomaticSize = Enum.AutomaticSize.X;
+            TextSize = 12;
+            BackgroundColor3 = rgb(255, 255, 255)
+        });
+
+        library:create("UIGradient", {
+            Color = rgbseq{
+                rgbkey(0, themes.preset["1"]),
+                rgbkey(0.5, themes.preset["2"]),
+                rgbkey(1, themes.preset["3"]),
+            };
+            Parent = outline
+        });
+    --
+
+    local index = 1
+    for i in pairs(notifications.notifs) do
+        if i >= index then index = i + 1 end
+    end
+    notifications.notifs[index] = outline
+
+    notifications:refresh_notifs()
+    tween_service:Create(outline, TweenInfo.new(1, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out), {AnchorPoint = vec2(0, 0)}):Play()
+
+    notifications:fade(outline, false)
+
+    task.spawn(function()
+        task.wait(3)
+
+        for i, v in pairs(notifications.notifs) do
+            if v == outline then
+                table.remove(notifications.notifs, i)
+                break
+            end
+        end
+
+        notifications:fade(outline, true)
+
+        task.wait(3)
+
+        pcall(function() outline:Destroy() end)
+        notifications:refresh_notifs()
+    end)
+end
+
+function library:watermark(options)
+    local cfg = {
+        name = options.name or "Melp";
+    }
+
+    -- Instances
+        local outline = library:create("Frame", {
+            Parent = library.sgui;
+            Position = dim2(0, 50, 0, 50);
+            BorderColor3 = rgb(0, 0, 0);
+            Size = dim2(0, 0, 0, 24);
+            BorderSizePixel = 0;
+            AutomaticSize = Enum.AutomaticSize.X;
+            BackgroundColor3 = rgb(255, 255, 255)
+        }); library.watermark_outline = outline; library:draggify(outline);
+
+        local dark = library:create("Frame", {
+            Parent = outline;
+            BackgroundTransparency = 0.6;
+            Position = dim2(0, 2, 0, 2);
+            BorderColor3 = rgb(0, 0, 0);
+            Size = dim2(1, -4, 1, -4);
+            BorderSizePixel = 0;
+            BackgroundColor3 = rgb(0, 0, 0)
+        });
+
+        library:create("UIPadding", {
+            PaddingTop = dim(0, 7);
+            PaddingBottom = dim(0, 6);
+            Parent = dark;
+            PaddingRight = dim(0, 7);
+            PaddingLeft = dim(0, 4)
+        });
+
+        local text_title = library:create("TextLabel", {
+            FontFace = fonts["ProggyClean"];
+            TextColor3 = rgb(255, 255, 255);
+            BorderColor3 = rgb(0, 0, 0);
+            Text = cfg.name;
+            Parent = dark;
+            Size = dim2(0, 0, 1, 0);
+            Position = dim2(0, 1, 0, -1);
+            BackgroundTransparency = 1;
+            TextXAlignment = Enum.TextXAlignment.Left;
+            BorderSizePixel = 0;
+            AutomaticSize = Enum.AutomaticSize.X;
+            TextSize = 12;
+            BackgroundColor3 = rgb(255, 255, 255)
+        });
+
+        library:create("UIGradient", {
+            Color = rgbseq{
+                rgbkey(0, themes.preset["1"]),
+                rgbkey(0.5, themes.preset["2"]),
+                rgbkey(1, themes.preset["3"]),
+            };
+            Parent = outline
+        });
+    --
+
+    function cfg.update_text(text)
+        text_title.Text = text
+    end
+
+    cfg.update_text(cfg.name)
+
+    -- fps / ping อัปเดตทุกวินาที
+    local fps = 0
+    local watermark_delay = os.clock()
+    library:connection(run.RenderStepped, function()
+        fps += 1
+
+        if os.clock() - watermark_delay > 1 then
+            watermark_delay = os.clock()
+            local ping = 0
+            local okP, pv = pcall(function() return stats.PerformanceStats.Ping:GetValue() end)
+            if okP and pv then ping = math.floor(pv) end
+            cfg.update_text(string.format("%s - fps: %s - ping: %sms", cfg.name, fps, ping))
+            fps = 0
+        end
+    end)
+
+    return setmetatable(cfg, library)
+end
+
+function library:column(properties)
+    self.count += 1
+
+    local color_idx = ((self.count - 1) % 3) + 1
+    local cfg = {color = library.gradient.Color.Keypoints[color_idx].Value, count = self.count}
+
+    local scrolling_frame = library:create("ScrollingFrame", {
+        ScrollBarImageColor3 = rgb(0, 0, 0);
+        Active = true;
+        AutomaticCanvasSize = Enum.AutomaticSize.Y;
+        ScrollBarThickness = 0;
+        Parent = self.page;
+        LayoutOrder = -1;
+        BackgroundTransparency = 1;
+        ScrollBarImageTransparency = 1;
+        BorderColor3 = rgb(0, 0, 0);
+        BackgroundColor3 = rgb(0, 0, 0);
+        BorderSizePixel = 0;
+        CanvasSize = dim2(0, 0, 0, 0)
+    }); cfg.column = scrolling_frame
+
+    library:create("UIListLayout", {
+        Parent = scrolling_frame;
+        Padding = dim(0, 5);
+        SortOrder = Enum.SortOrder.LayoutOrder
+    });
+
+    return setmetatable(cfg, library)
+end
+
+function library:section(properties)
+    local cfg = {
+        name = properties.name or properties.Name or "section",
+        size = properties.size or 1,
+        autofill = properties.auto_fill or false,
+        count = self.count;
+        color = self.color;
+    }
+
+    -- Instances
+        local accent = library:create("Frame", {
+            Parent = self.column;
+            ClipsDescendants = true;
+            BorderColor3 = rgb(0, 0, 0);
+            BorderSizePixel = 0;
+            BackgroundColor3 = self.color
+        }); library:apply_theme(accent, tostring(self.count), "BackgroundColor3");
+
+        local dark = library:create("Frame", {
+            Parent = accent;
+            BackgroundTransparency = 0.6;
+            Position = dim2(0, 2, 0, 16);
+            BorderColor3 = rgb(0, 0, 0);
+            Size = dim2(1, -4, 1, -18);
+            BorderSizePixel = 0;
+            BackgroundColor3 = rgb(0, 0, 0)
+        });
+
+        local elements = library:create("Frame", {
+            Parent = dark;
+            Position = dim2(0, 4, 0, 5);
+            BorderColor3 = rgb(0, 0, 0);
+            Size = dim2(1, -8, 0, 0);
+            BackgroundTransparency = 1;
+            BorderSizePixel = 0;
+            BackgroundColor3 = rgb(255, 255, 255)
+        }); cfg.elements = elements
+
+        if cfg.autofill == false then
+            elements.AutomaticSize = Enum.AutomaticSize.Y;
+            accent.AutomaticSize = Enum.AutomaticSize.Y;
+            accent.Size = dim2(1, 0, 0, 0);
+
+            local UIPadding = library:create("UIPadding", {
+                Parent = elements,
+                Name = "",
+                PaddingBottom = dim(0, 7)
+            })
+        else
+            accent.Size = dim2(1, 0, cfg.size, 0);
+        end
+
+        library:create("UIListLayout", {
+            Parent = elements;
+            Padding = dim(0, 6);
+            SortOrder = Enum.SortOrder.LayoutOrder
+        });
+
+        local title = library:create("TextLabel", {
+            FontFace = fonts["TahomaBold"];
+            TextColor3 = rgb(255, 255, 255);
+            BorderColor3 = rgb(0, 0, 0);
+            Text = cfg.name;
+            Parent = accent;
+            Size = dim2(1, 0, 0, 0);
+            Position = dim2(0, 4, 0, 2);
+            BackgroundTransparency = 1;
+            TextXAlignment = Enum.TextXAlignment.Left;
+            BorderSizePixel = 0;
+            AutomaticSize = Enum.AutomaticSize.Y;
+            TextSize = 12;
+            BackgroundColor3 = rgb(255, 255, 255)
+        });
+    --
+
+    return setmetatable(cfg, library)
+end
+
+-- Elements
+    function library:toggle(options)
+        local cfg = {
+            enabled = options.enabled or nil,
+            name = options.name or "Toggle",
+            flag = options.flag or tostring(random(1,9999999)),
+
+            default = options.default or false,
+            folding = options.folding or false,
+            callback = options.callback or function() end,
+
+            color = self.color;
+            count = self.count;
+        }
+        cfg.enabled = cfg.default
+        local theme_color = themes.preset[tostring(self.count)] or self.color
+
+        -- Instances
+            -- Element
+                local toggle = library:create("TextButton", {
+                    Parent = self.elements;
+                    BackgroundTransparency = 1;
+                    Text = "";
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, 0, 0, 12);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                library:create("TextLabel", {
+                    FontFace = fonts["ProggyClean"];
+                    TextColor3 = rgb(255, 255, 255);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Text = cfg.name;
+                    Parent = toggle;
+                    Size = dim2(1, 0, 1, 0);
+                    Position = dim2(0, 1, 0, -1);
+                    BackgroundTransparency = 1;
+                    TextXAlignment = Enum.TextXAlignment.Left;
+                    BorderSizePixel = 0;
+                    AutomaticSize = Enum.AutomaticSize.X;
+                    TextSize = 12;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                local accent = library:create("Frame", {
+                    AnchorPoint = vec2(1, 0);
+                    Parent = toggle;
+                    Position = dim2(1, 0, 0, 0);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(0, 12, 0, 12);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = self.color
+                }); library:apply_theme(accent, tostring(self.count), "BackgroundColor3");
+
+                local fill = library:create("Frame", {
+                    Parent = accent;
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -2, 1, -2);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = self.color
+                }); library:apply_theme(fill, tostring(self.count), "BackgroundColor3");
+            --
+
+            -- Sub sections
+                local elements;
+
+                if cfg.folding then
+                    elements = library:create("Frame", {
+                        Parent = self.elements;
+                        BackgroundTransparency = 1;
+                        Position = dim2(0, 4, 0, 21);
+                        Size = dim2(1, 0, 0, 0);
+                        BorderSizePixel = 0;
+                        Visible = false;
+                        AutomaticSize = Enum.AutomaticSize.Y;
+                        BackgroundColor3 = rgb(255, 255, 255)
+                    }); cfg.elements = elements
+
+                    library:create("UIListLayout", {
+                        Parent = elements;
+                        Padding = dim(0, 6);
+                        HorizontalAlignment = Enum.HorizontalAlignment.Right;
+                        SortOrder = Enum.SortOrder.LayoutOrder
+                    });
+                end
+            --
+        --
+
+        -- Functions
+            function cfg.set(bool)
+                fill.BackgroundColor3 = bool and theme_color or themes.preset.inline
+
+                flags[cfg.flag] = bool
+                cfg.enabled = bool
+
+                cfg.callback(bool)
+
+                if cfg.folding and elements then
+                    elements.Visible = bool
+                end
+            end
+
+            -- ค่าเริ่มต้นโดยไม่ยิง callback (กัน callback ที่แตะ GUI อื่นพังตอนสร้าง)
+            fill.BackgroundColor3 = cfg.default and theme_color or themes.preset.inline
+            flags[cfg.flag] = cfg.default
+            if cfg.folding and elements then
+                elements.Visible = cfg.default
+            end
+
+            config_flags[cfg.flag] = cfg.set
+        --
+
+        -- Connections
+            toggle.MouseButton1Click:Connect(function()
+                cfg.enabled = not cfg.enabled
+                cfg.set(cfg.enabled)
+            end)
+        --
+
+        return setmetatable(cfg, library)
+    end
+
+    function library:list(options)
+        local cfg = {
+            callback = options and options.callback or function() end,
+            name = options.name or nil,
+
+            scale = options.size or 90,
+            items = options.items or {"1", "2", "3"},
+            visible = options.visible or true,
+
+            option_instances = {},
+            current_instance = nil,
+            flag = options.flag or ("list_" .. tostring(random(1,9999999))),
+        }
+
+        -- Elements
+            local accent = library:create("Frame", {
+                BorderColor3 = rgb(0, 0, 0);
+                AnchorPoint = vec2(1, 0);
+                Parent = self.elements;
+                Position = dim2(1, 0, 0, 0);
+                Size = dim2(1, 0, 0, cfg.scale);
+                BorderSizePixel = 0;
+                AutomaticSize = Enum.AutomaticSize.Y;
+                BackgroundColor3 = self.color
+            }); library:apply_theme(accent, tostring(self.count), "BackgroundColor3")
+
+            local inline = library:create("Frame", {
+                Parent = accent;
+                Position = dim2(0, 1, 0, 1);
+                BorderColor3 = rgb(0, 0, 0);
+                Size = dim2(1, -2, 1, -2);
+                BorderSizePixel = 0;
+                BackgroundColor3 = rgb(35, 35, 35)
+            }); library:apply_theme(inline, "inline", "BackgroundColor3")
+
+            local scrollingframe = library:create("ScrollingFrame", {
+                ScrollBarImageColor3 = rgb(0, 0, 0);
+                Active = true;
+                AutomaticCanvasSize = Enum.AutomaticSize.Y;
+                ScrollBarThickness = 0;
+                Parent = inline;
+                Size = dim2(1, 0, 1, 0);
+                LayoutOrder = -1;
+                BackgroundTransparency = 1;
+                ScrollBarImageTransparency = 1;
+                BorderColor3 = rgb(0, 0, 0);
+                BackgroundColor3 = rgb(0, 0, 0);
+                BorderSizePixel = 0;
+                CanvasSize = dim2(0, 0, 0, 0)
+            });
+
+            library:create("UIListLayout", {
+                Parent = scrollingframe;
+                Padding = dim(0, 6);
+                SortOrder = Enum.SortOrder.LayoutOrder
+            });
+
+            library:create("UIPadding", {
+                PaddingTop = dim(0, 2);
+                PaddingBottom = dim(0, 4);
+                Parent = scrollingframe;
+                PaddingRight = dim(0, 5);
+                PaddingLeft = dim(0, 5)
+            });
+        --
+
+        -- Functions
+            function cfg.render_option(text)
+                local text = library:create("TextButton", {
+                    FontFace = fonts["ProggyClean"];
+                    TextColor3 = rgb(170, 170, 170);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Text = text;
+                    AutoButtonColor = false;
+                    BackgroundTransparency = 1;
+                    Parent = scrollingframe;
+                    BorderSizePixel = 0;
+                    Size = dim2(1, 0, 0, 0);
+                    AutomaticSize = Enum.AutomaticSize.Y;
+                    TextSize = 12;
+                    TextXAlignment = Enum.TextXAlignment.Left;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                return text
+            end
+
+            function cfg.refresh_options(options)
+                for _, v in cfg.option_instances do
+                    v:Destroy()
+                end
+
+                for _, option in next, options do
+                    local button = cfg.render_option(option)
+
+                    insert(cfg.option_instances, button)
+
+                    button.MouseButton1Click:Connect(function()
+                        if cfg.current_instance and cfg.current_instance ~= button then
+                            cfg.current_instance.TextColor3 = rgb(170, 170, 170)
+                        end
+
+                        cfg.current_instance = button
+                        button.TextColor3 = rgb(255, 255, 255)
+
+                        flags[cfg.flag] = button.Text
+
+                        cfg.callback(button.Text)
+                    end)
+                end
+            end
+
+            function cfg.filter_options(text)
+                for _, v in next, cfg.option_instances do
+                    if string.find(v.Text, text) then
+                        v.Visible = true
+                    else
+                        v.Visible = false
+                    end
+                end
+            end
+
+            function cfg.set(value)
+                for _, buttons in next, cfg.option_instances do
+                    if buttons.Text == value then
+                        buttons.TextColor3 = rgb(255, 255, 255)
+                        cfg.current_instance = buttons
+                    else
+                        buttons.TextColor3 = rgb(170, 170, 170)
+                    end
+                end
+
+                flags[cfg.flag] = value
+                cfg.callback(value)
+            end
+
+            cfg.refresh_options(cfg.items)
+        --
+
+        return setmetatable(cfg, library)
+    end
+
+    function library:slider(options)
+        local cfg = {
+            name = options.name or nil,
+            suffix = options.suffix or "",
+            flag = options.flag or ("slider_" .. tostring(random(1,9999999))),
+            callback = options.callback or function() end,
+
+            min = options.min or options.minimum or 0,
+            max = options.max or options.maximum or 100,
+            intervals = options.interval or options.decimal or 1,
+            default = options.default or 10,
+            value = options.default or 10,
+
+            ignore = options.ignore or false,
+            dragging = false,
+        }
+
+        -- Instances
+            local slider = library:create("Frame", {
+                Parent = self.elements;
+                BackgroundTransparency = 1;
+                BorderColor3 = rgb(0, 0, 0);
+                Size = dim2(1, 0, 0, 25);
+                BorderSizePixel = 0;
+                BackgroundColor3 = rgb(255, 255, 255)
+            });
+
+            local eeeee = library:create("TextLabel", {
+                FontFace = fonts["ProggyClean"];
+                TextColor3 = rgb(255, 255, 255);
+                RichText = true;
+                BorderColor3 = rgb(0, 0, 0);
+                Text = "max distance : 5000";
+                Parent = slider;
+                Size = dim2(1, 0, 0, 0);
+                Position = dim2(0, 1, 0, -2);
+                BackgroundTransparency = 1;
+                TextXAlignment = Enum.TextXAlignment.Left;
+                BorderSizePixel = 0;
+                AutomaticSize = Enum.AutomaticSize.XY;
+                TextSize = 12;
+                BackgroundColor3 = rgb(255, 255, 255)
+            });
+
+            local outline = library:create("TextButton", {
+                Parent = slider;
+                Text = "";
+                AutoButtonColor = false;
+                Position = dim2(0, 0, 0, 13);
+                BorderColor3 = rgb(0, 0, 0);
+                Size = dim2(1, 0, 0, 12);
+                BorderSizePixel = 0;
+                BackgroundColor3 = self.color
+            }); library:apply_theme(outline, tostring(self.count), "BackgroundColor3")
+
+            local inline = library:create("Frame", {
+                Parent = outline;
+                Position = dim2(0, 1, 0, 1);
+                BorderColor3 = rgb(0, 0, 0);
+                Size = dim2(1, -2, 1, -2);
+                BorderSizePixel = 0;
+                BackgroundColor3 = themes.preset.inline
+            }); library:apply_theme(inline, "inline", "BackgroundColor3")
+
+            local accent = library:create("Frame", {
+                Parent = inline;
+                BorderColor3 = rgb(0, 0, 0);
+                Size = dim2(0.5, 0, 1, 0);
+                BorderSizePixel = 0;
+                BackgroundColor3 = self.color
+            }); library:apply_theme(accent, tostring(self.count), "BackgroundColor3")
+        --
+
+        -- Functions
+            function cfg.set(value)
+                local valuee = tonumber(value)
+
+                if valuee == nil then
+                    return
+                end
+
+                cfg.value = clamp(library:round(valuee, cfg.intervals), cfg.min, cfg.max)
+
+                local scale = 0
+                if cfg.max > cfg.min then
+                    scale = (cfg.value - cfg.min) / (cfg.max - cfg.min)
+                end
+                accent.Size = dim2(scale, 0, 1, 0)
+                eeeee.Text = cfg.name ..  "<font color='#AAAAAA'>" .. ' - ' .. tostring(cfg.value) .. cfg.suffix .. "</font>"
+
+                flags[cfg.flag] = cfg.value
+
+                cfg.callback(flags[cfg.flag])
+            end
+
+            cfg.set(cfg.default)
+        --
+
+        -- Connections
+            outline.MouseButton1Down:Connect(function()
+                cfg.dragging = true
+            end)
+
+            library:connection(uis.InputChanged, function(input)
+                if cfg.dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+                    local size_x = (input.Position.X - inline.AbsolutePosition.X) / math.max(1, inline.AbsoluteSize.X)
+                    local value = ((cfg.max - cfg.min) * clamp(size_x, 0, 1)) + cfg.min
+
+                    cfg.set(value)
+                end
+            end)
+
+            library:connection(uis.InputEnded, function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                    cfg.dragging = false
+                end
+            end)
+        --
+
+        config_flags[cfg.flag] = cfg.set
+
+        return setmetatable(cfg, library)
+    end
+
+    function library:dropdown(options)
+        local cfg = {
+            name = options.name or nil,
+            flag = options.flag or tostring(random(1,9999999)),
+            items = options.items or {""},
+            callback = options.callback or function() end,
+            multi = options.multi or false,
+            scrolling = options.scrolling or false,
+
+            -- Ignore these
+            open = false,
+            option_instances = {},
+            multi_items = {},
+            ignore = options.ignore or false,
+        }
+
+        cfg.default = options.default or (cfg.multi and {cfg.items[1]}) or cfg.items[1] or "None"
+
+        flags[cfg.flag] = {}
+
+        -- Instances
+            -- Element
+                local dropdown = library:create("Frame", {
+                    Parent = self.elements;
+                    BackgroundTransparency = 1;
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, 0, 0, 16);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                local dropdown_holder = library:create("TextButton", {
+                    AnchorPoint = vec2(1, 0);
+                    AutoButtonColor = false;
+                    Text = "";
+                    Parent = dropdown;
+                    Position = dim2(1, 0, 0, 0);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(0.5, 0, 0, 16);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = self.color
+                }); library:apply_theme(dropdown_holder, tostring(self.count), "BackgroundColor3")
+
+                local inline = library:create("Frame", {
+                    Parent = dropdown_holder;
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -2, 1, -2);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(35, 35, 35)
+                });
+
+                local text = library:create("TextLabel", {
+                    FontFace = fonts["ProggyClean"];
+                    TextColor3 = rgb(255, 255, 255);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Text = cfg.name;
+                    Parent = inline;
+                    Size = dim2(1, 0, 1, 0);
+                    BackgroundTransparency = 1;
+                    Position = dim2(0, 0, 0, 1);
+                    BorderSizePixel = 0;
+                    AutomaticSize = Enum.AutomaticSize.X;
+                    TextSize = 12;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                local title = library:create("TextLabel", {
+                    FontFace = fonts["ProggyClean"];
+                    TextColor3 = rgb(255, 255, 255);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Text = cfg.name;
+                    Parent = dropdown;
+                    Size = dim2(1, 0, 1, 0);
+                    Position = dim2(0, 1, 0, 0);
+                    BackgroundTransparency = 1;
+                    TextXAlignment = Enum.TextXAlignment.Left;
+                    BorderSizePixel = 0;
+                    AutomaticSize = Enum.AutomaticSize.X;
+                    TextSize = 12;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+            --
+
+            -- Holder
+                local accent = library:create("Frame", {
+                    Parent = library.gui;
+                    Size = dim2(0.0907348021864891, 0, 0.006218905560672283, 20);
+                    Position = dim2(0, 500, 0, 100);
+                    BorderColor3 = rgb(0, 0, 0);
+                    BorderSizePixel = 0;
+                    Visible = false;
+                    AutomaticSize = Enum.AutomaticSize.Y;
+                    BackgroundColor3 = self.color
+                });	library:apply_theme(accent, tostring(self.count), "BackgroundColor3")
+
+                local inline = library:create("Frame", {
+                    Parent = accent;
+                    Size = dim2(1, -2, 1, -2);
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    BorderSizePixel = 0;
+                    AutomaticSize = Enum.AutomaticSize.Y;
+                    BackgroundColor3 = themes.preset.inline
+                });	library:apply_theme(inline, "inline", "BackgroundColor3")
+
+                library:create("UIListLayout", {
+                    Parent = inline;
+                    Padding = dim(0, 6);
+                    SortOrder = Enum.SortOrder.LayoutOrder
+                });
+
+                library:create("UIPadding", {
+                    PaddingTop = dim(0, 5);
+                    PaddingBottom = dim(0, 2);
+                    Parent = inline;
+                    PaddingRight = dim(0, 6);
+                    PaddingLeft = dim(0, 6)
+                });
+
+                local padding = library:create("UIPadding", {
+                    PaddingBottom = dim(0, 2);
+                    Parent = accent
+                });
+            --
+        --
+
+        -- Functions
+            function cfg.render_option(text)
+                local title = library:create("TextButton", {
+                    FontFace = fonts["ProggyClean"];
+                    AutoButtonColor = false;
+                    TextColor3 = rgb(170, 170, 170);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Text = text;
+                    Parent = inline;
+                    Size = dim2(1, 0, 0, 0);
+                    Position = dim2(0, 0, 0, 1);
+                    BackgroundTransparency = 1;
+                    TextXAlignment = Enum.TextXAlignment.Left;
+                    BorderSizePixel = 0;
+                    AutomaticSize = Enum.AutomaticSize.Y;
+                    TextSize = 12;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                return title
+            end
+
+            function cfg.set_visible(bool)
+                accent.Visible = bool
+            end
+
+            function cfg.set(value)
+                local selected = {}
+                local isTable = type(value) == "table"
+
+                if value == nil then
+                    return
+                end
+
+                for _, option in next, cfg.option_instances do
+                    if option.Text == value or (isTable and find(value, option.Text)) then
+                        insert(selected, option.Text)
+                        cfg.multi_items = selected
+                        option.TextColor3 = rgb(255, 255, 255)
+                    else
+                        option.TextColor3 = rgb(170, 170, 170)
+                    end
+                end
+
+                text.Text = if isTable then concat(selected, ", ") else selected[1]
+
+                flags[cfg.flag] = if isTable then selected else selected[1]
+
+                cfg.callback(flags[cfg.flag])
+            end
+
+            function cfg.refresh_options(list)
+                for _, option in next, cfg.option_instances do
+                    option:Destroy()
+                end
+
+                cfg.option_instances = {}
+
+                for _, option in next, list do
+                    local button = cfg.render_option(option)
+
+                    insert(cfg.option_instances, button)
+
+                    button.MouseButton1Down:Connect(function()
+                        if cfg.multi then
+                            local selected_index = find(cfg.multi_items, button.Text)
+
+                            if selected_index then
+                                remove(cfg.multi_items, selected_index)
+                            else
+                                insert(cfg.multi_items, button.Text)
+                            end
+
+                            cfg.set(cfg.multi_items)
+                        else
+                            cfg.set_visible(false)
+                            cfg.open = false
+
+                            cfg.set(button.Text)
+                        end
+                    end)
+                end
+            end
+
+            cfg.refresh_options(cfg.items)
+
+            cfg.set(cfg.default)
+
+            config_flags[cfg.flag] = cfg.set
+        --
+
+        -- Connections
+            dropdown_holder.MouseButton1Click:Connect(function()
+                cfg.open = not cfg.open
+                cfg._openedAt = os.clock()
+
+                accent.Size = dim2(0, dropdown_holder.AbsoluteSize.X, 0, accent.Size.Y.Offset)
+                accent.Position = dim2(0, dropdown_holder.AbsolutePosition.X, 0, dropdown_holder.AbsolutePosition.Y + dropdown_holder.AbsoluteSize.Y + 2)
+
+                cfg.set_visible(cfg.open)
+            end)
+
+            uis.InputEnded:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                    if cfg._openedAt and (os.clock() - cfg._openedAt) < 0.25 then return end
+                    if not (library:mouse_in_frame(accent) or library:mouse_in_frame(dropdown)) then
+                        cfg.open = false
+                        cfg.set_visible(false)
+                    end
+                end
+            end)
+        --
+
+        return setmetatable(cfg, library)
+    end
+
+    function library:colorpicker(options)
+        local cfg = {
+            name = options.name or "Color",
+            flag = options.flag or ("color_" .. tostring(random(1,9999999))),
+
+            color = options.color or color(1, 1, 1),
+            alpha = options.alpha and 1 - options.alpha or 0,
+
+            open = false,
+            callback = options.callback or function() end,
+        }
+
+        -- Instances
+            -- Element
+                local colorpicker_element = library:create("TextButton", {
+                    Parent = self.elements;
+                    BackgroundTransparency = 1;
+                    Text = "";
+                    AutoButtonColor = false;
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, 0, 0, 12);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                local accent = library:create("Frame", {
+                    AnchorPoint = vec2(1, 0);
+                    Parent = colorpicker_element;
+                    Position = dim2(1, 0, 0, 0);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(0, 30, 0, 12);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = self.color
+                }); library:apply_theme(accent, tostring(self.count), "BackgroundColor3")
+
+                local colorpicker_element_color = library:create("Frame", {
+                    Parent = accent;
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -2, 1, -2);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                library:create("TextLabel", {
+                    FontFace = fonts["ProggyClean"];
+                    TextColor3 = rgb(255, 255, 255);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Text = cfg.name;
+                    Parent = colorpicker_element;
+                    Size = dim2(1, 0, 1, 0);
+                    Position = dim2(0, 1, 0, 0);
+                    BackgroundTransparency = 1;
+                    TextXAlignment = Enum.TextXAlignment.Left;
+                    BorderSizePixel = 0;
+                    AutomaticSize = Enum.AutomaticSize.X;
+                    TextSize = 12;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+            --
+
+            -- Elements
+                local colorpicker = library:create("Frame", {
+                    Parent = library.gui;
+                    Position = dim2(0.6888179183006287, 0, 0.24751244485378265, 0);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Visible = false;
+                    Size = dim2(0, 150, 0, 150);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = self.color
+                });	library:apply_theme(colorpicker, tostring(self.count), "BackgroundColor3")
+
+                local a = library:create("Frame", {
+                    Parent = colorpicker;
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, 0, 1, 0);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = self.color
+                }); library:apply_theme(a, tostring(self.count), "BackgroundColor3")
+
+                local e = library:create("Frame", {
+                    Parent = a;
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -2, 1, -2);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(0, 0, 0);
+                    BackgroundTransparency = 0.6;
+                    ZIndex = -1
+                });
+
+                local pad_e = library:create("UIPadding", {
+                    PaddingTop = dim(0, 7);
+                    PaddingBottom = dim(0, -13);
+                    Parent = e;
+                    PaddingRight = dim(0, 6);
+                    PaddingLeft = dim(0, 7)
+                });
+
+                local textbox_holder = library:create("Frame", {
+                    Parent = e;
+                    Position = dim2(0, 0, 1, -36);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -1, 0, 16);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = self.color
+                }); library:apply_theme(textbox_holder, tostring(self.count), "BackgroundColor3")
+
+                local textbox = library:create("TextBox", {
+                    FontFace = fonts["ProggyClean"];
+                    TextColor3 = rgb(255, 255, 255);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Text = "";
+                    Parent = textbox_holder;
+                    BackgroundTransparency = 0;
+                    ClearTextOnFocus = false;
+                    PlaceholderColor3 = rgb(255, 255, 255);
+                    Size = dim2(1, -2, 1, -2);
+                    Position = dim2(0, 1, 0, 1);
+                    BorderSizePixel = 0;
+                    TextSize = 12;
+                    TextXAlignment = Enum.TextXAlignment.Center;
+                    BackgroundColor3 = themes.preset.inline
+                }); library:apply_theme(textbox, "inline", "BackgroundColor3")
+
+                local hue_button = library:create("TextButton", {
+                    AnchorPoint = vec2(1, 0);
+                    Text = "";
+                    AutoButtonColor = false;
+                    Parent = e;
+                    Position = dim2(1, -1, 0, 0);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(0, 14, 1, -60);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = themes.preset.inline
+                }); library:apply_theme(hue_button, "inline", "BackgroundColor3")
+
+                local hue_drag = library:create("Frame", {
+                    Parent = hue_button;
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -2, 1, -2);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                library:create("UIGradient", {
+                    Rotation = 90;
+                    Parent = hue_drag;
+                    Color = rgbseq{rgbkey(0, rgb(255, 0, 0)), rgbkey(0.17, rgb(255, 255, 0)), rgbkey(0.33, rgb(0, 255, 0)), rgbkey(0.5, rgb(0, 255, 255)), rgbkey(0.67, rgb(0, 0, 255)), rgbkey(0.83, rgb(255, 0, 255)), rgbkey(1, rgb(255, 0, 0))}
+                });
+
+                local hue_picker = library:create("Frame", {
+                    Parent = hue_drag;
+                    BorderMode = Enum.BorderMode.Inset;
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, 2, 0, 3);
+                    Position = dim2(0, -1, 0, -1);
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                local alpha_button = library:create("TextButton", {
+                    AnchorPoint = vec2(0, 0.5);
+                    Text = "";
+                    AutoButtonColor = false;
+                    Parent = e;
+                    Position = dim2(0, 0, 1, -48);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -1, 0, 14);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = themes.preset.inline
+                }); library:apply_theme(alpha_button, "inline", "BackgroundColor3")
+
+                local alpha_color = library:create("Frame", {
+                    Parent = alpha_button;
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -2, 1, -2);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(0, 221, 255)
+                });
+
+                local alphaind = library:create("ImageLabel", {
+                    ScaleType = Enum.ScaleType.Tile;
+                    BorderColor3 = rgb(0, 0, 0);
+                    Parent = alpha_color;
+                    Image = "rbxassetid://18274452449";
+                    BackgroundTransparency = 1;
+                    Size = dim2(1, 0, 1, 0);
+                    TileSize = dim2(0, 4, 0, 4);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                library:create("UIGradient", {
+                    Parent = alphaind;
+                    Transparency = numseq{numkey(0, 0), numkey(1, 1)}
+                });
+
+                local alpha_picker = library:create("Frame", {
+                    Parent = alpha_color;
+                    BorderMode = Enum.BorderMode.Inset;
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(0, 3, 1, 2);
+                    Position = dim2(0, -1, 0, -1);
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                local saturation_value_button = library:create("TextButton", {
+                    Parent = e;
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -20, 1, -60);
+                    Text = "";
+                    AutoButtonColor = false;
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = themes.preset.inline
+                }); library:apply_theme(saturation_value_button, "inline", "BackgroundColor3")
+
+                local colorpicker_color = library:create("Frame", {
+                    Parent = saturation_value_button;
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -2, 1, -2);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(0, 221, 255)
+                });
+
+                local val = library:create("TextButton", {
+                    Parent = colorpicker_color;
+                    Text = "";
+                    AutoButtonColor = false;
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, 0, 1, 0);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                library:create("UIGradient", {
+                    Parent = val;
+                    Transparency = numseq{numkey(0, 0), numkey(1, 1)}
+                });
+
+                local saturation_value_picker = library:create("Frame", {
+                    Parent = colorpicker_color;
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(0, 3, 0, 3);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(0, 0, 0)
+                });
+
+                local inline = library:create("Frame", {
+                    Parent = saturation_value_picker;
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -2, 1, -2);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                local saturation_button = library:create("TextButton", {
+                    Parent = colorpicker_color;
+                    Text = "";
+                    AutoButtonColor = false;
+                    Size = dim2(1, 0, 1, 0);
+                    BorderColor3 = rgb(0, 0, 0);
+                    ZIndex = 2;
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                library:create("UIGradient", {
+                    Rotation = 270;
+                    Transparency = numseq{numkey(0, 0), numkey(1, 1)};
+                    Parent = saturation_button;
+                    Color = rgbseq{rgbkey(0, rgb(0, 0, 0)), rgbkey(1, rgb(0, 0, 0))}
+                });
+            --
+        --
+
+        -- Functions
+            local dragging_sat = false
+            local dragging_hue = false
+            local dragging_alpha = false
+
+            local h, s, v = cfg.color:ToHSV()
+            local a = cfg.alpha
+
+            flags[cfg.flag] = {}
+
+            function cfg.set_visible(bool)
+                colorpicker.Visible = bool
+
+                colorpicker.Position = dim_offset(colorpicker_element_color.AbsolutePosition.X - 1, colorpicker_element_color.AbsolutePosition.Y + colorpicker_element_color.AbsoluteSize.Y + 2)
+            end
+
+            function cfg.set(new_color, new_alpha)
+                if new_color then
+                    h, s, v = new_color:ToHSV()
+                end
+
+                if new_alpha then
+                    a = new_alpha
+                end
+
+                local picked = Color3.fromHSV(h, s, v)
+
+                hue_picker.Position = dim2(0, -1, 1 - h, -1)
+                alpha_picker.Position = dim2(1 - a, -1, 0, -1)
+                saturation_value_picker.Position = dim2(s, -1, 1 - v, -1)
+
+                alpha_color.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+                colorpicker_element_color.BackgroundColor3 = picked
+                colorpicker_color.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+
+                flags[cfg.flag] = {
+                    Color = picked;
+                    Transparency = a
+                }
+
+                textbox.Text = string.format("%s, %s, %s, ", library:round(picked.R * 255), library:round(picked.G * 255), library:round(picked.B * 255))
+                textbox.Text ..= library:round(1 - a, 0.01)
+
+                cfg.callback(picked, a)
+            end
+
+            function cfg.update_color()
+                local mouseLoc = uis:GetMouseLocation()
+                local offset = vec2(mouseLoc.X, mouseLoc.Y - gui_offset)
+
+                if dragging_sat then
+                    s = math.clamp((offset - saturation_value_button.AbsolutePosition).X / saturation_value_button.AbsoluteSize.X, 0, 1)
+                    v = 1 - math.clamp((offset - saturation_value_button.AbsolutePosition).Y / saturation_value_button.AbsoluteSize.Y, 0, 1)
+                elseif dragging_hue then
+                    h = 1 - math.clamp((offset - hue_button.AbsolutePosition).Y / hue_button.AbsoluteSize.Y, 0, 1)
+                elseif dragging_alpha then
+                    a = 1 - math.clamp((offset - alpha_button.AbsolutePosition).X / alpha_button.AbsoluteSize.X, 0, 1)
+                end
+
+                cfg.set(nil, nil)
+            end
+
+            cfg.set(cfg.color, cfg.alpha)
+
+            config_flags[cfg.flag] = cfg.set
+        --
+
+        -- Connections
+            colorpicker_element.MouseButton1Click:Connect(function()
+                cfg.open = not cfg.open
+                cfg._openedAt = os.clock()
+
+                cfg.set_visible(cfg.open)
+            end)
+
+            library:connection(uis.InputChanged, function(input)
+                if (dragging_sat or dragging_hue or dragging_alpha) and input.UserInputType == Enum.UserInputType.MouseMovement then
+                    cfg.update_color()
+                end
+            end)
+
+            library:connection(uis.InputEnded, function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                    dragging_sat = false
+                    dragging_hue = false
+                    dragging_alpha = false
+
+                    if not (library:mouse_in_frame(colorpicker_element) or library:mouse_in_frame(colorpicker)) and not (cfg._openedAt and (os.clock() - cfg._openedAt) < 0.25) then
+                        cfg.open = false
+                        cfg.set_visible(false)
+                    end
+                end
+            end)
+
+            alpha_button.MouseButton1Down:Connect(function()
+                dragging_alpha = true
+            end)
+
+            hue_button.MouseButton1Down:Connect(function()
+                dragging_hue = true
+            end)
+
+            saturation_button.MouseButton1Down:Connect(function()
+                dragging_sat = true
+            end)
+
+            textbox.FocusLost:Connect(function()
+                local r, g, b, a2 = library:convert(textbox.Text)
+
+                if r and g and b and a2 then
+                    cfg.set(rgb(r, g, b), 1 - a2)
+                end
+            end)
+        --
+
+        return setmetatable(cfg, library)
+    end
+
+    function library:textbox(options)
+        local cfg = {
+            name = options.name or "...",
+            placeholder = options.placeholder or options.placeholdertext or options.holder or options.holdertext or "type here...",
+            default = options.default,
+            flag = options.flag or ("textbox_" .. tostring(random(1,9999999))),
+            callback = options.callback or function() end,
+            visible = options.visible or true,
+            full = options.full or false,
+            height = options.height or 16,
+            wrapped = options.wrapped or false,
+        }
+
+        -- Instances
+            local frame = library:create("TextButton", {
+                AnchorPoint = cfg.full and vec2(0, 0) or vec2(1, 0);
+                Text = "";
+                AutoButtonColor = false;
+                Parent = self.elements;
+                Position = cfg.full and dim2(0, 0, 0, 0) or dim2(1, 0, 0, 0);
+                BorderColor3 = rgb(0, 0, 0);
+                Size = dim2(cfg.full and 1 or 0.5, 0, 0, cfg.height);
+                BorderSizePixel = 0;
+                BackgroundColor3 = self.color
+            }); library:apply_theme(frame, tostring(self.count), "BackgroundColor3")
+
+            local frame_inline = library:create("Frame", {
+                Parent = frame;
+                Position = dim2(0, 1, 0, 1);
+                BorderColor3 = rgb(0, 0, 0);
+                Size = dim2(1, -2, 1, -2);
+                BorderSizePixel = 0;
+                BackgroundColor3 = themes.preset.inline
+            }); library:apply_theme(frame_inline, "inline", "BackgroundColor3")
+
+            local input = library:create("TextBox", {
+                Parent = frame,
+                Name = "",
+                FontFace = fonts["ProggyClean"],
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                TextSize = 12,
+                Size = dim2(1, -6, 1, 0),
+                RichText = true,
+                TextColor3 = rgb(255, 255, 255),
+                BorderColor3 = rgb(0, 0, 0);
+                CursorPosition = -1,
+                BackgroundTransparency = 1,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextYAlignment = cfg.wrapped and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center,
+                TextWrapped = cfg.wrapped,
+                Position = dim2(0, 6, 0, 0),
+                BorderSizePixel = 0,
+                PlaceholderColor3 = rgb(170, 170, 170),
+                PlaceholderText = cfg.placeholder,
+            })
+        --
+
+        -- Functions
+            function cfg.set(text)
+                flags[cfg.flag] = text
+
+                input.Text = text
+
+                cfg.callback(text)
+            end
+
+            config_flags[cfg.flag] = cfg.set
+
+            if cfg.default then
+                cfg.set(cfg.default)
+            end
+        --
+
+        -- Connections
+            input:GetPropertyChangedSignal("Text"):Connect(function()
+                cfg.set(input.Text)
+            end)
+        --
+
+        cfg.input = input
+        return setmetatable(cfg, library)
+    end
+
+    function library:keybind(options)
+        local cfg = {
+            flag = options.flag or ("keybind_" .. tostring(random(1,9999999))),
+            callback = options.callback or function() end,
+            open = false,
+            binding = nil,
+            name = options.name or nil,
+            ignore_key = options.ignore or false,
+
+            key = options.key or nil,
+            mode = options.mode or "Toggle",
+            active = options.default or false,
+
+            hold_instances = {},
+        }
+
+        flags[cfg.flag] = {}
+
+        -- Instances
+            -- Element
+                local keybind = library:create("Frame", {
+                    Parent = self.elements;
+                    BackgroundTransparency = 1;
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, 0, 0, 16);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                local keybind_holder = library:create("TextButton", {
+                    AnchorPoint = vec2(1, 0);
+                    AutoButtonColor = false;
+                    Text = "";
+                    Parent = keybind;
+                    Position = dim2(1, 0, 0, 0);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(0.5, 0, 0, 16);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = self.color
+                }); library:apply_theme(keybind_holder, tostring(self.count), "BackgroundColor3")
+
+                local inline = library:create("Frame", {
+                    Parent = keybind_holder;
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Size = dim2(1, -2, 1, -2);
+                    BorderSizePixel = 0;
+                    BackgroundColor3 = rgb(35, 35, 35)
+                });
+
+                local text = library:create("TextLabel", {
+                    FontFace = fonts["ProggyClean"];
+                    TextColor3 = rgb(255, 255, 255);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Text = cfg.name;
+                    Parent = inline;
+                    Size = dim2(1, 0, 1, 0);
+                    BackgroundTransparency = 1;
+                    Position = dim2(0, 0, 0, -1);
+                    BorderSizePixel = 0;
+                    AutomaticSize = Enum.AutomaticSize.X;
+                    TextSize = 12;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+
+                local title = library:create("TextLabel", {
+                    FontFace = fonts["ProggyClean"];
+                    TextColor3 = rgb(255, 255, 255);
+                    BorderColor3 = rgb(0, 0, 0);
+                    Text = cfg.name;
+                    Parent = keybind;
+                    Size = dim2(1, 0, 1, 0);
+                    Position = dim2(0, 1, 0, 0);
+                    BackgroundTransparency = 1;
+                    TextXAlignment = Enum.TextXAlignment.Left;
+                    BorderSizePixel = 0;
+                    AutomaticSize = Enum.AutomaticSize.X;
+                    TextSize = 12;
+                    BackgroundColor3 = rgb(255, 255, 255)
+                });
+            --
+
+            -- Holder
+                local accent = library:create("Frame", {
+                    Parent = library.gui;
+                    Visible = false;
+                    Size = dim2(0.0907348021864891, 0, 0.006218905560672283, 20);
+                    Position = dim2(0, 500, 0, 100);
+                    BorderColor3 = rgb(0, 0, 0);
+                    BorderSizePixel = 0;
+                    AutomaticSize = Enum.AutomaticSize.Y;
+                    BackgroundColor3 = self.color
+                });	library:apply_theme(accent, tostring(self.count), "BackgroundColor3")
+
+                local inline = library:create("Frame", {
+                    Parent = accent;
+                    Size = dim2(1, -2, 1, -2);
+                    Position = dim2(0, 1, 0, 1);
+                    BorderColor3 = rgb(0, 0, 0);
+                    BorderSizePixel = 0;
+                    AutomaticSize = Enum.AutomaticSize.Y;
+                    BackgroundColor3 = themes.preset.inline
+                });	library:apply_theme(inline, "inline", "BackgroundColor3")
+
+                library:create("UIListLayout", {
+                    Parent = inline;
+                    Padding = dim(0, 6);
+                    SortOrder = Enum.SortOrder.LayoutOrder
+                });
+
+                library:create("UIPadding", {
+                    PaddingTop = dim(0, 5);
+                    PaddingBottom = dim(0, 2);
+                    Parent = inline;
+                    PaddingRight = dim(0, 6);
+                    PaddingLeft = dim(0, 6)
+                });
+
+                local padding = library:create("UIPadding", {
+                    PaddingBottom = dim(0, 2);
+                    Parent = accent
+                });
+
+                local options = {"Hold", "Toggle", "Always"}
+
+                for _, v in options do
+                    local option = library:create("TextButton", {
+                        FontFace = fonts["ProggyClean"];
+                        TextColor3 = rgb(170, 170, 170);
+                        BorderColor3 = rgb(0, 0, 0);
+                        Text = v;
+                        Parent = inline;
+                        Position = dim2(0, 0, 0, 1);
+                        BackgroundTransparency = 1;
+                        TextXAlignment = Enum.TextXAlignment.Left;
+                        BorderSizePixel = 0;
+                        AutomaticSize = Enum.AutomaticSize.XY;
+                        TextSize = 12;
+                        BackgroundColor3 = rgb(255, 255, 255)
+                    }); cfg.hold_instances[v] = option
+
+                    option.MouseButton1Click:Connect(function()
+                        cfg.set(v)
+
+                        cfg.set_visible(false)
+
+                        cfg.open = false
+                    end)
+                end
+            --
+        --
+
+        -- Functions
+            function cfg.modify_mode_color(path)
+                for _, v in cfg.hold_instances do
+                    v.TextColor3 = rgb(170, 170, 170)
+                end
+
+                if cfg.hold_instances[path] then
+                    cfg.hold_instances[path].TextColor3 = rgb(255, 255, 255)
+                end
+            end
+
+            function cfg.set_mode(mode)
+                cfg.mode = mode
+
+                if mode == "Always" then
+                    cfg.set(true)
+                elseif mode == "Hold" then
+                    cfg.set(false)
+                end
+
+                flags[cfg.flag]["mode"] = mode
+                cfg.modify_mode_color(mode)
+            end
+
+            function cfg.set(input)
+                if type(input) == "boolean" then
+                    local __cached = input
+
+                    if cfg.mode == "Always" then
+                        __cached = true
+                    end
+
+                    cfg.active = __cached
+                    cfg.callback(__cached)
+                elseif typeof(input) == "EnumItem" then
+                    cfg.key = (input == Enum.KeyCode.Escape) and nil or input
+
+                    cfg.callback(cfg.active or false)
+                elseif find({"Toggle", "Hold", "Always"}, input) then
+                    cfg.set_mode(input)
+
+                    if input == "Always" then
+                        cfg.active = true
+                    end
+
+                    cfg.callback(cfg.active or false)
+                elseif type(input) == "table" then
+                    input.key = type(input.key) == "string" and input.key ~= "..." and library:convert_enum(input.key) or input.key
+
+                    input.key = input.key == Enum.KeyCode.Escape and nil or input.key
+                    cfg.key = input.key
+
+                    cfg.mode = input.mode or "Toggle"
+                    cfg.set_mode(input.mode)
+
+                    if input.active then
+                        cfg.active = input.active
+                    end
+                end
+
+                flags[cfg.flag] = {
+                    mode = cfg.mode,
+                    key = cfg.key and tostring(cfg.key) or nil,
+                    active = cfg.active
+                }
+
+                if cfg.key == nil then
+                    text.Text = " ... "
+                else
+                    local _text = keys[cfg.key] or tostring(cfg.key):gsub("Enum.", "")
+                    local __text = tostring(_text):gsub("KeyCode.", ""):gsub("UserInputType.", "")
+
+                    text.Text = " ".. __text .." "
+                end
+            end
+
+            function cfg.set_visible(bool)
+                accent.Visible = bool
+
+                accent.Size = dim2(0, keybind_holder.AbsoluteSize.X, 0, accent.Size.Y.Offset)
+                accent.Position = dim2(0, keybind_holder.AbsolutePosition.X, 0, keybind_holder.AbsolutePosition.Y + keybind_holder.AbsoluteSize.Y + 2)
+            end
+        --
+
+        -- Connections
+            keybind_holder.MouseButton1Down:Connect(function()
+                task.wait()
+                text.Text = "..."
+
+                if cfg.binding then
+                    cfg.binding:Disconnect()
+                    cfg.binding = nil
+                end
+
+                local conn
+                conn = library:connection(uis.InputBegan, function(input, game_event)
+                    local isKeyboard = input.UserInputType == Enum.UserInputType.Keyboard
+                    local isMouseButton = input.UserInputType == Enum.UserInputType.MouseButton1
+                        or input.UserInputType == Enum.UserInputType.MouseButton2
+                        or input.UserInputType == Enum.UserInputType.MouseButton3
+                    if not (isKeyboard or isMouseButton) then
+                        return
+                    end
+
+                    cfg.set(isKeyboard and input.KeyCode or input.UserInputType)
+
+                    if conn then conn:Disconnect() end
+                    if cfg.binding == conn then cfg.binding = nil end
+                end)
+                cfg.binding = conn
+            end)
+
+            keybind_holder.MouseButton2Down:Connect(function()
+                cfg.open = not cfg.open
+                cfg._openedAt = os.clock()
+
+                cfg.set_visible(cfg.open)
+            end)
+
+            library:connection(uis.InputBegan, function(input, game_event)
+                if not game_event then
+                    local selected_key = input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode or input.UserInputType
+                    if selected_key == cfg.key then
+                        if cfg.mode == "Toggle" then
+                            cfg.active = not cfg.active
+                            cfg.set(cfg.active)
+                        elseif cfg.mode == "Hold" then
+                            cfg.set(true)
+                        end
+                    end
+                end
+            end)
+
+            library:connection(uis.InputEnded, function(input, game_event)
+                local selected_key = input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode or input.UserInputType
+
+                if selected_key == cfg.key then
+                    if cfg.mode == "Hold" then
+                        cfg.set(false)
+                    end
+                end
+
+                if game_event then
+                    return
+                end
+
+                if input.UserInputType == Enum.UserInputType.MouseButton1 then
+                    if cfg._openedAt and (os.clock() - cfg._openedAt) < 0.25 then
+                        -- เพิ่งเปิดเมนูโหมดในคลิกนี้ ห้ามปิดทันที
+                    elseif not (library:mouse_in_frame(keybind_holder) or library:mouse_in_frame(accent)) then
+                        cfg.open = false
+                        cfg.set_visible(false)
+                    end
+                end
+            end)
+        --
+
+        config_flags[cfg.flag] = cfg.set
+        cfg.set({mode = cfg.mode, active = cfg.active, key = cfg.key})
+
+        return setmetatable(cfg, library)
+    end
+
+    function library:button(options)
+        local cfg = {
+            name = options.name or "button",
+            callback = options.callback or function() end,
+            full = options.full or false,
+            height = options.height or 16,
+        }
+
+        -- Instances
+            local frame = library:create("TextButton", {
+                AnchorPoint = cfg.full and vec2(0, 0) or vec2(1, 0);
+                Text = "";
+                AutoButtonColor = false;
+                Parent = self.elements;
+                Position = cfg.full and dim2(0, 0, 0, 0) or dim2(1, 0, 0, 0);
+                BorderColor3 = rgb(0, 0, 0);
+                Size = dim2(cfg.full and 1 or 0.5, 0, 0, cfg.height);
+                BorderSizePixel = 0;
+                BackgroundColor3 = self.color
+            }); library:apply_theme(frame, tostring(self.count), "BackgroundColor3")
+
+            local frame_inline = library:create("Frame", {
+                Parent = frame;
+                Position = dim2(0, 1, 0, 1);
+                BorderColor3 = rgb(0, 0, 0);
+                Size = dim2(1, -2, 1, -2);
+                BorderSizePixel = 0;
+                BackgroundColor3 = themes.preset.inline
+            }); library:apply_theme(frame_inline, "inline", "BackgroundColor3")
+
+            local text = library:create("TextLabel", {
+                FontFace = fonts["ProggyClean"];
+                TextColor3 = rgb(255, 255, 255);
+                BorderColor3 = rgb(0, 0, 0);
+                Text = cfg.name;
+                Parent = frame;
+                Size = dim2(1, 0, 1, 0);
+                BackgroundTransparency = 1;
+                Position = dim2(0, 1, 0, 1);
+                BorderSizePixel = 0;
+                AutomaticSize = Enum.AutomaticSize.X;
+                TextSize = 12;
+                BackgroundColor3 = rgb(255, 255, 255)
+            });
+        --
+
+        -- Connections
+            frame.MouseButton1Click:Connect(function()
+                cfg.callback()
+            end)
+        --
+
+        return setmetatable(cfg, library)
+    end
+--
+
+library.notifications = notifications
+
+MelpLib = library
+end
+
+-- ============================================================
+--  GUI โครงสร้างใหม่ (Melp Library) - เมนูและฟังก์ชันเดิมครบทุกหน้า
+-- ============================================================
+local window = MelpLib:window({name = "aimlock by Melp", size = UDim2.fromOffset(760, 520)})
+if getgenv then getgenv().BF_PVP_Dev_Clone = MelpLib.gui end
+
+local function syncBody()
+    if window and window.main_outline then
+        window.main_outline.Visible = not guiHiddenByKey
+    end
+end
+
+local function unload()
+    loaded = false
+    autoBounty = false
+    playerESP = false
+    enemyESP = false
+    cleanupAimbot()
+    clearESP()
+    restoreAllHitbox()
+    stopFly()
+    restoreCollide()
+    macroRecording = false
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    conns = {}
+    if getgenv then getgenv().BF_PVP_Dev_Clone = nil end
+    pcall(function() MelpLib:unload_menu() end)
+end
+
+-- ตัวช่วยสำหรับส่วนไดนามิก (ลิสต์ผู้เล่น/สกิล/บล็อกมาโคร/ข้อมูลตัวละคร)
+local CL_PANEL = Color3.fromRGB(26, 29, 38)
+local CL_PANEL2 = Color3.fromRGB(33, 37, 48)
+local CL_ACCENT = Color3.fromRGB(36, 87, 113)
+local CL_TEXT = Color3.fromRGB(232, 236, 245)
+local CL_DIM = Color3.fromRGB(155, 163, 180)
+local CL_TEAL = Color3.fromRGB(45, 212, 191)
+local CL_RED = Color3.fromRGB(200, 60, 60)
+
+local function corner(obj, r)
+    local u = Instance.new("UICorner")
+    u.CornerRadius = UDim.new(0, r or 8)
+    u.Parent = obj
+end
+
+local function addLabelTo(section, text, col, size)
+    local l = Instance.new("TextLabel")
+    l.AutomaticSize = Enum.AutomaticSize.Y
+    l.Size = UDim2.new(1, 0, 0, 14)
+    l.BackgroundTransparency = 1
+    l.BorderSizePixel = 0
+    l.Font = Enum.Font.Gotham
+    l.TextSize = size or 12
+    l.TextColor3 = col or CL_DIM
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.TextWrapped = true
+    l.Text = text
+    l.Parent = section.elements
+    return l
+end
+
+local function clearSection(section)
+    for _, ch in ipairs(section.elements:GetChildren()) do
+        if not ch:IsA("UIListLayout") and not ch:IsA("UIPadding") then
+            ch:Destroy()
+        end
+    end
+end
+
+local function addChipTo(section, text)
+    local chip = Instance.new("TextLabel")
+    chip.AutomaticSize = Enum.AutomaticSize.X
+    chip.Size = UDim2.new(0, 0, 0, 30)
+    chip.BackgroundColor3 = CL_PANEL2
+    chip.BorderSizePixel = 0
+    chip.Font = Enum.Font.GothamBold
+    chip.TextSize = 12
+    chip.TextColor3 = CL_TEXT
+    chip.Text = "  " .. text .. "  "
+    chip.Parent = section.elements
+    corner(chip, 15)
+    return chip
+end
+
+local function addStatRowTo(section, name, value, green)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 24)
+    row.BackgroundColor3 = CL_PANEL
+    row.BorderSizePixel = 0
+    row.Parent = section.elements
+    corner(row, 6)
+    local l1 = Instance.new("TextLabel")
+    l1.Size = UDim2.new(0.55, 0, 1, 0)
+    l1.Position = UDim2.new(0, 10, 0, 0)
+    l1.BackgroundTransparency = 1
+    l1.Font = Enum.Font.GothamBold
+    l1.TextSize = 12
+    l1.TextColor3 = CL_DIM
+    l1.TextXAlignment = Enum.TextXAlignment.Left
+    l1.Text = name
+    l1.Parent = row
+    local l2 = Instance.new("TextLabel")
+    l2.Size = UDim2.new(0.45, -10, 1, 0)
+    l2.Position = UDim2.new(0.55, 0, 0, 0)
+    l2.BackgroundTransparency = 1
+    l2.Font = Enum.Font.GothamBold
+    l2.TextSize = 12
+    l2.TextColor3 = green and Color3.fromRGB(90, 220, 130) or CL_TEXT
+    l2.TextXAlignment = Enum.TextXAlignment.Right
+    l2.Text = tostring(value)
+    l2.Parent = row
+end
+
+-- ============================================================
+-- หน้า Combat (เปิดมาหน้านี้ ถ้าสร้างแท็บแรก)
+-- ============================================================
+local combatTab = window:tab({name = "Combat"})
+local combatPage = combatTab.page
+local ccol = combatTab:column({})
+local aimSec = ccol:section({name = "Aimbot:"})
+combatStatus = addLabelTo(aimSec, "Status: -", CL_TEAL, 13)
+local aimbotToggle = aimSec:toggle({name = "Aimbot (Camera Lock)", flag = "aimbot_camera_lock", callback = function(state)
+    aimbotOn = state
+    if not state then aimTargetModel = nil end
+end})
+aimSec:keybind({name = "Aimbot Keybind", flag = "aimbot_key", key = Enum.UserInputType.MouseButton2, mode = "Hold", callback = function(state)
+    aimbotOn = state
+    if not state then aimTargetModel = nil end
+    if aimbotToggle and aimbotToggle.set then aimbotToggle.set(state) end
+end})
+aimSec:toggle({name = "Silent Aim", flag = "silent_aim", callback = function(state)
+    silentAimOn = state
+    if state then
+        local okHook = installSilentHook()
+        if okHook then
+            combatStatus.Text = "Silent Aim hook ON"
+        elseif installSilentNamecallFallback() then
+            combatStatus.Text = "Silent Aim ON via fallback"
+        else
+            combatStatus.Text = "Silent Aim: no hook available"
+        end
+    else
+        uninstallSilentHook()
+        combatStatus.Text = "Silent Aim OFF"
+    end
+end})
+aimSec:dropdown({name = "Silent Aim Mode", flag = "silent_aim_mode", items = {"FOV", "Distance", "Mouse"}, default = silentAimMode, callback = function(v)
+    silentAimMode = v
+end})
+aimSec:dropdown({name = "Aim Target", flag = "aim_target_mode", items = {"Player", "Mob", "Both"}, default = aimTargetMode, callback = function(v)
+    aimTargetMode = v
+    aimTargetModel = nil
+end})
+aimSec:toggle({name = "FOV Circle", flag = "fov_circle", callback = function(state)
+    fovCircleOn = state
+    if not state then hideFOVVisual() end
+end})
+aimSec:slider({name = "FOV Size", min = 20, max = 1000, default = 200, interval = 1, suffix = "", flag = "fov_size", callback = function(v)
+    fovSize = math.clamp(math.floor(v), 20, 1000)
+end})
+aimSec:dropdown({name = "FOV Mode", flag = "fov_mode", items = {"Middle", "Mouse"}, default = fovMode, callback = function(v)
+    fovMode = v
+end})
+aimSec:slider({name = "Aim Range", min = 50, max = 5000, default = 500, interval = 1, suffix = "", flag = "aim_range", callback = function(v)
+    aimRange = math.clamp(math.floor(v), 50, 5000)
+end})
+aimSec:slider({name = "Silent Aim Height", min = -3, max = 5, default = 0, interval = 0.5, suffix = "", flag = "silent_aim_height", callback = function(v)
+    silentAimHeight = math.clamp(v, -3, 5)
+end})
+aimSec:toggle({name = "Hitbox Expander", flag = "hitbox_expander", callback = function(state)
+    hitboxExpandOn = state
+    if not state then restoreAllHitbox() end
+end})
+aimSec:slider({name = "Hitbox Size", min = 3, max = 40, default = 15, interval = 1, suffix = "", flag = "hitbox_size", callback = function(v)
+    hitboxSize = math.clamp(math.floor(v), 3, 40)
+end})
+
+local soruSec = ccol:section({name = "Soru:"})
+soruSec:slider({name = "Soru Silent Range", min = 10, max = 2000, default = 250, interval = 1, suffix = "", flag = "soru_silent_range", callback = function(v)
+    soruSilentRange = math.clamp(math.floor(v), 10, 2000)
+end})
+soruSec:toggle({name = "Soru Silent", flag = "soru_silent", callback = function(state)
+    soruSilentOn = state
+end})
+local auraSec = ccol:section({name = "Attack Aura:"})
+auraSec:toggle({name = "Attack Aura", flag = "attack_aura", callback = function(state)
+    attackAuraOn = state
+end})
+
+local ccol2 = combatTab:column({})
+local utilSec = ccol2:section({name = "Utility:"})
+utilSec:slider({name = "Teleport Behide Target Range", min = 10, max = 2000, default = 250, interval = 1, suffix = "", flag = "teleport_behide_range", callback = function(v)
+    teleportBehideRange = math.clamp(math.floor(v), 10, 2000)
+end})
+utilSec:toggle({name = "Teleport Behide Target", flag = "teleport_behide", callback = function(state)
+    teleportBehideOn = state
+    if state and silentCachedTarget then teleportBehindTarget(silentCachedTarget) end
+end})
+utilSec:toggle({name = "Auto Skills", flag = "auto_skills", callback = function(state)
+    autoSkillsOn = state
+    if state then startAutoSkillsLoop() end
+end})
+local vizSec = ccol2:section({name = "Visualize:"})
+vizSec:toggle({name = "Draw Red Line", flag = "draw_red_line", callback = function(state)
+    drawRedLineOn = state
+    if not state and not drawSphereOn then hideVisualize() end
+end})
+vizSec:toggle({name = "Draw Sphere", flag = "draw_sphere", callback = function(state)
+    drawSphereOn = state
+    if not state and not drawRedLineOn then hideVisualize() end
+end})
+vizSec:toggle({name = "Auto Aura (Tool Buso หรือปุ่ม J)", flag = "auto_aura", callback = function(state)
+    autoAura = state
+    if not state then autoOnceState["Auto Aura"] = nil end
+end})
+vizSec:toggle({name = "Auto Observation/Haki (Tool Ken หรือปุ่ม E)", flag = "auto_haki", callback = function(state)
+    autoHaki = state
+    if not state then autoOnceState["Auto Haki"] = nil end
+end})
+vizSec:button({name = "ACTIVATE AURA NOW", full = true, height = 22, callback = function()
+    tryActivateTool({"Buso", "Aura", "Busoshoku", "Hardening"}, "Aura", Enum.KeyCode.J, false)
+end})
+vizSec:button({name = "ACTIVATE OBSERVATION NOW", full = true, height = 22, callback = function()
+    tryActivateTool({"Ken", "Instinct", "Observation", "Kenbunshoku", "Haki"}, "Observation", Enum.KeyCode.E, false)
+end})
+vizSec:button({name = "UNLOAD UI", full = true, height = 24, callback = function()
+    unload()
+end})
+
+-- ============================================================
+-- หน้า ESP
+-- ============================================================
+local espTab = window:tab({name = "ESP"})
+local ecol = espTab:column({})
+local espSec = ecol:section({name = "ESP"})
+espSec:toggle({name = "Player ESP (Highlight + ป้ายชื่อ)", flag = "esp_player", callback = function(state)
+    playerESP = state
+    if not state and not enemyESP then clearESP() end
+end})
+espSec:toggle({name = "Enemy ESP (ม็อบ)", flag = "esp_enemy", callback = function(state)
+    enemyESP = state
+    if not state and not playerESP then clearESP() end
+end})
+espSec:toggle({name = "Show Labels (ชื่อ/HP/ระยะ + Lv/Bounty)", flag = "esp_labels", default = true, callback = function(state)
+    showESPLabels = state
+end})
+
+-- ============================================================
+-- หน้า Key Bind
+-- ============================================================
+local keybindTab = window:tab({name = "KeyBind"})
+local kcol = keybindTab:column({})
+local kbSec = kcol:section({name = "Key Bind"})
+local guiKeyLabel = addLabelTo(kbSec, "GUI Key: RightShift", CL_TEAL, 13)
+kbSec:dropdown({name = "GUI Key", flag = "gui_key_select", items = {"RightShift", "LeftShift", "RightControl", "LeftControl", "Insert", "Delete", "Home", "End", "CapsLock", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"}, default = "RightShift", callback = function(v)
+    local okK, key = pcall(function() return Enum.KeyCode[v] end)
+    if okK and key then
+        guiKey = key
+        guiKeyLastToggle = 0
+        guiKeyLabel.Text = "GUI Key: " .. v
+    end
+end})
+
+-- ============================================================
+-- หน้า Utility
+-- ============================================================
+local utilityTab = window:tab({name = "Utility"})
+local ucol = utilityTab:column({})
+local utilMainSec = ucol:section({name = "Utility"})
+utilMainSec:slider({name = "Fly Speed (Bounty/Fly To)", min = 50, max = 1500, default = 250, interval = 1, suffix = "", flag = "utility_fly_speed", callback = function(v)
+    flySpeed = math.clamp(math.floor(v), 50, 1500)
+end})
+utilMainSec:button({name = "SERVER HOP", full = true, height = 24, callback = function()
+    pcall(function() TeleportService:Teleport(game.PlaceId, LP) end)
+end})
+utilMainSec:button({name = "REJOIN", full = true, height = 24, callback = function()
+    pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, LP.JobId, LP) end)
+end})
+utilMainSec:button({name = "UNLOAD UI", full = true, height = 24, callback = function()
+    unload()
+end})
+
+-- ============================================================
+-- Connections + Loops
+-- ============================================================
+conns[#conns + 1] = LP.Idled:Connect(function()
+    if antiAfk and loaded then
+        pcall(function() VirtualUser:CaptureExclusively() end)
+        pcall(function() VirtualUser:ClickButton2(Vector2.new(0, 0)) end)
+    end
+end)
+
+conns[#conns + 1] = RunService.RenderStepped:Connect(function()
+    if not loaded then return end
+    if silentAimOn or aimbotOn or soruSilentOn or attackAuraOn or teleportBehideOn or drawRedLineOn or drawSphereOn then
+        local now = os.clock()
+        if now - aimLastScan >= 0.05 then
+            aimLastScan = now
+            silentCachedTarget = getAimTarget()
+        end
+    end
+    if silentCachedTarget then
+        local livePos = getSilentAimPoint(silentCachedTarget)
+        if livePos then silentCachedTarget.pos = livePos end
+    end
+    if fovCircleOn then
+        updateFOVVisual()
+    end
+    if aimbotOn and silentCachedTarget then
+        local cam = workspace.CurrentCamera
+        if cam then
+            local aimPos = getCameraLockPoint(silentCachedTarget)
+            if aimPos then
+                cam.CFrame = CFrame.lookAt(cam.CFrame.Position, aimPos)
+            end
+        end
+    end
+    if soruSilentOn and silentCachedTarget then
+        local hrp = getHRP()
+        if hrp then
+            local vel = hrp.AssemblyLinearVelocity
+            local speed = Vector2.new(vel.X, vel.Z).Magnitude
+            local tpos = silentCachedTarget.pos
+            local dist = (tpos - hrp.Position).Magnitude
+            if speed > 60 and dist <= soruSilentRange and dist > 1 then
+                local flat = Vector3.new(tpos.X, hrp.Position.Y, tpos.Z) - hrp.Position
+                if flat.Magnitude > 0.1 then
+                    local newVel = flat.Unit * speed + Vector3.new(0, vel.Y, 0)
+                    pcall(function() hrp.AssemblyLinearVelocity = newVel end)
+                end
+            end
+        end
+    end
+    if attackAuraOn and silentCachedTarget then
+        if getEquippedTool() and UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+            snapBehindTarget(silentCachedTarget)
+        end
+    end
+    if teleportBehideOn and silentCachedTarget then
+        if silentCachedTarget.dist <= teleportBehideRange and silentCachedTarget.dist > 7 then
+            teleportBehindTarget(silentCachedTarget)
+        end
+    end
+    if drawRedLineOn or drawSphereOn then
+        updateVisualize(silentCachedTarget)
+    end
+end)
+
+conns[#conns + 1] = RunService.Stepped:Connect(function()
+    if noclip and loaded then
+        local ch = LP.Character
+        if ch then
+            for _, part in ipairs(ch:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    if savedCollide[part] == nil then savedCollide[part] = part.CanCollide end
+                    part.CanCollide = false
+                end
+            end
+        end
+    end
+end)
+
+conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input, processed)
+    if not loaded then return end
+    if input.KeyCode == guiKey and not UserInputService:GetFocusedTextBox() then
+        local nowToggle = os.clock()
+        if nowToggle - guiKeyLastToggle < 0.2 then return end
+        guiKeyLastToggle = nowToggle
+        guiHiddenByKey = not guiHiddenByKey
+        syncBody()
+        return
+    end
+    if macroRecording and not processed and not macroPlaying then
+        if input.UserInputType == Enum.UserInputType.Keyboard then
+            macroEvents[#macroEvents + 1] = { type = "key", key = input.KeyCode, time = os.clock() }
+            setLabel(macroStatus, "Recording... " .. #macroEvents .. " events")
+        elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+            macroEvents[#macroEvents + 1] = { type = "mouse", x = input.Position.X, y = input.Position.Y, time = os.clock() }
+            setLabel(macroStatus, "Recording... " .. #macroEvents .. " events")
+        end
+    end
+end)
+
+local function dragify(frame, handle)
+    local dragging = false
+    local dragStart = Vector2.new()
+    local startPos = UDim2.new()
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+        end
+    end)
+    conns[#conns + 1] = UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    conns[#conns + 1] = UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+-- หน้าต่างลากย้าย/ย่อขยายได้ในตัว library (MelpLib) แล้ว
+
+local espLastErr = nil
+local espLastWarnAt = 0
+task.spawn(function()
+    while loaded do
+        if playerESP or enemyESP then
+            local okE, errE = pcall(updateESP)
+            if not okE and (errE ~= espLastErr or os.clock() - espLastWarnAt > 5) then
+                warn("[aimlock by Melp] ESP error: " .. tostring(errE))
+                espLastErr = errE
+                espLastWarnAt = os.clock()
+            end
+        elseif next(espTracked) ~= nil then
+            clearESP()
+        end
+        task.wait(0.3)
+    end
+end)
+
+local hitboxLastErr = nil
+local hitboxLastWarnAt = 0
+task.spawn(function()
+    while loaded do
+        if hitboxExpandOn then
+            local okH, errH = pcall(updateHitbox)
+            if not okH and (errH ~= hitboxLastErr or os.clock() - hitboxLastWarnAt > 5) then
+                warn("[aimlock by Melp] Hitbox error: " .. tostring(errH))
+                hitboxLastErr = errH
+                hitboxLastWarnAt = os.clock()
+            end
+        end
+        task.wait(0.25)
+    end
+end)
+
+task.spawn(function()
+    while loaded do
+        if autoAura then
+            tryActivateTool({ "Buso", "Aura", "Busoshoku", "Hardening" }, "Auto Aura", Enum.KeyCode.J, true)
+        end
+        if autoHaki then
+            tryActivateTool({ "Ken", "Instinct", "Observation", "Kenbunshoku", "Haki" }, "Auto Haki", Enum.KeyCode.E, true)
+        end
+        task.wait(6)
+    end
+end)
+
+-- ============================================================
+-- เริ่มต้น
+-- ============================================================
+-- เปิดหน้า Combat อยู่แล้ว (สร้างแท็บ Combat เป็นแท็บแรก)
+print("[aimlock by Melp] โหลดแล้ว (GUI: Melp Library) - GUI Key: RightShift")
