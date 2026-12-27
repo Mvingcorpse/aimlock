@@ -1483,14 +1483,14 @@ getgenv().melpflags = library.flags
 
 local themes = {
     preset = {
-        outline = rgb(10, 10, 10),
-        inline = rgb(35, 35, 35),
-        text = rgb(180, 180, 180),
+        outline = rgb(0, 0, 0),
+        inline = rgb(16, 16, 16),
+        text = rgb(205, 205, 205),
         text_outline = rgb(0, 0, 0),
-        background = rgb(20, 20, 20),
-        ["1"] = hex("#F5F5F5"),
-        ["2"] = hex("#BFBFBF"),
-        ["3"] = hex("#808080"),
+        background = rgb(6, 6, 6),
+        ["1"] = hex("#555555"),
+        ["2"] = hex("#3A3A3A"),
+        ["3"] = hex("#262626"),
     },
 
     utility = {
@@ -3253,7 +3253,7 @@ end
                     BorderColor3 = rgb(0, 0, 0);
                     Size = dim2(1, -2, 1, -2);
                     BorderSizePixel = 0;
-                    BackgroundColor3 = rgb(255, 255, 255)
+                    BackgroundColor3 = rgb(0, 0, 0)
                 });
 
                 local alphaind = library:create("ImageLabel", {
@@ -3298,7 +3298,7 @@ end
                     BorderColor3 = rgb(0, 0, 0);
                     Size = dim2(1, -2, 1, -2);
                     BorderSizePixel = 0;
-                    BackgroundColor3 = rgb(255, 255, 255)
+                    BackgroundColor3 = rgb(0, 0, 0)
                 });
 
                 local val = library:create("TextButton", {
@@ -3960,13 +3960,13 @@ local function unload()
 end
 
 -- ตัวช่วยสำหรับส่วนไดนามิก (ลิสต์ผู้เล่น/สกิล/บล็อกมาโคร/ข้อมูลตัวละคร)
-local CL_PANEL = Color3.fromRGB(24, 24, 24)
-local CL_PANEL2 = Color3.fromRGB(36, 36, 36)
-local CL_ACCENT = Color3.fromRGB(190, 190, 190)
-local CL_TEXT = Color3.fromRGB(238, 238, 238)
-local CL_DIM = Color3.fromRGB(158, 158, 158)
-local CL_TEAL = Color3.fromRGB(245, 245, 245)
-local CL_RED = Color3.fromRGB(175, 175, 175)
+local CL_PANEL = Color3.fromRGB(12, 12, 12)
+local CL_PANEL2 = Color3.fromRGB(20, 20, 20)
+local CL_ACCENT = Color3.fromRGB(120, 120, 120)
+local CL_TEXT = Color3.fromRGB(235, 235, 235)
+local CL_DIM = Color3.fromRGB(140, 140, 140)
+local CL_TEAL = Color3.fromRGB(210, 210, 210)
+local CL_RED = Color3.fromRGB(110, 110, 110)
 
 local function corner(obj, r)
     local u = Instance.new("UICorner")
