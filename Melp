@@ -1484,13 +1484,13 @@ getgenv().melpflags = library.flags
 local themes = {
     preset = {
         outline = rgb(0, 0, 0),
-        inline = rgb(16, 16, 16),
+        inline = rgb(0, 0, 0),
         text = rgb(255, 255, 255),
         text_outline = rgb(0, 0, 0),
-        background = rgb(6, 6, 6),
-        ["1"] = hex("#555555"),
-        ["2"] = hex("#3A3A3A"),
-        ["3"] = hex("#262626"),
+        background = rgb(0, 0, 0),
+        ["1"] = hex("#242424"),
+        ["2"] = hex("#1C1C1C"),
+        ["3"] = hex("#141414"),
     },
 
     utility = {
@@ -3960,13 +3960,13 @@ local function unload()
 end
 
 -- ตัวช่วยสำหรับส่วนไดนามิก (ลิสต์ผู้เล่น/สกิล/บล็อกมาโคร/ข้อมูลตัวละคร)
-local CL_PANEL = Color3.fromRGB(12, 12, 12)
-local CL_PANEL2 = Color3.fromRGB(20, 20, 20)
-local CL_ACCENT = Color3.fromRGB(120, 120, 120)
+local CL_PANEL = Color3.fromRGB(8, 8, 8)
+local CL_PANEL2 = Color3.fromRGB(16, 16, 16)
+local CL_ACCENT = Color3.fromRGB(48, 48, 48)
 local CL_TEXT = Color3.fromRGB(255, 255, 255)
 local CL_DIM = Color3.fromRGB(255, 255, 255)
 local CL_TEAL = Color3.fromRGB(255, 255, 255)
-local CL_RED = Color3.fromRGB(110, 110, 110)
+local CL_RED = Color3.fromRGB(70, 70, 70)
 
 local function corner(obj, r)
     local u = Instance.new("UICorner")
