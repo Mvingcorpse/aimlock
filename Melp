@@ -43,6 +43,8 @@ local autoHaki = false
 local playerESP = false
 local enemyESP = false
 local showESPLabels = true
+local espTracersOn = false
+local espTracers = {}
 local autoBounty = false
 
 local macroRecording = false
@@ -1129,8 +1131,13 @@ end
 local function clearESP()
     for model, entry in pairs(espTracked) do
         if entry.box then pcall(function() entry.box:Destroy() end) end
+        if entry.outline then pcall(function() entry.outline:Destroy() end) end
         if entry.gui then pcall(function() entry.gui:Destroy() end) end
         espTracked[model] = nil
+    end
+    for model, line in pairs(espTracers) do
+        pcall(function() line:Remove() end)
+        espTracers[model] = nil
     end
 end
 
@@ -1141,16 +1148,28 @@ local function ensureESP(model, hrp, color, isPlayer, playerObj)
         if entry and entry.gui then pcall(function() entry.gui:Destroy() end) end
         local box = Instance.new("BoxHandleAdornment")
         box.Name = "BFCloneESPBox"
-        box.Adornee = hrp or model
-        box.Size = Vector3.new(4, 6, 4)
+        box.Adornee = model
         box.Color3 = color
-        box.Transparency = 0.35
+        box.Transparency = 0.78
         box.AlwaysOnTop = true
+        pcall(function() box.Thickness = 1 end)
         box.Parent = model
-        entry = { box = box, model = model, gui = nil, label = nil }
+
+        local outline = Instance.new("SelectionBox")
+        outline.Name = "BFCloneESPOutline"
+        outline.Adornee = model
+        outline.Color3 = color
+        outline.LineThickness = 0.3
+        outline.SurfaceTransparency = 1
+        outline.Transparency = 0.1
+        pcall(function() outline.AlwaysOnTop = true end)
+        outline.Parent = model
+
+        entry = { box = box, outline = outline, model = model, gui = nil, label = nil }
         espTracked[model] = entry
     else
         entry.box.Color3 = color
+        if entry.outline then entry.outline.Color3 = color end
     end
 
     if showESPLabels and hrp then
@@ -1158,20 +1177,20 @@ local function ensureESP(model, hrp, color, isPlayer, playerObj)
             if entry.gui then pcall(function() entry.gui:Destroy() end) end
             local gui2 = Instance.new("BillboardGui")
             gui2.Name = "BFCloneESPLabel"
-            gui2.Size = UDim2.new(4.5, 0, 1.35, 0)
-            gui2.StudsOffset = Vector3.new(0, 3.6, 0)
+            gui2.Size = UDim2.new(6, 0, 1.6, 0)
+            gui2.StudsOffset = Vector3.new(0, 4.2, 0)
             gui2.AlwaysOnTop = true
             gui2.MaxDistance = 0
             gui2.Parent = hrp
             local lbl = Instance.new("TextLabel")
             lbl.Size = UDim2.new(1, 0, 1, 0)
             lbl.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-            lbl.BackgroundTransparency = 0.35
+            lbl.BackgroundTransparency = 0.6
             lbl.Font = Enum.Font.GothamBold
-            lbl.TextSize = 14
+            lbl.TextSize = 15
             lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
             lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-            lbl.TextStrokeTransparency = 0.4
+            lbl.TextStrokeTransparency = 0
             lbl.TextWrapped = true
             lbl.Parent = gui2
             entry.gui = gui2
@@ -1237,7 +1256,7 @@ local function updateESP()
                 alive[o] = true
             end
         end
-        for _, fname in ipairs({ "Enemies", "Mobs" }) do
+        for _, fname in ipairs({ "Enemies", "Mobs", "Enemy", "Mob", "NPCs", "NPC" }) do
             local folder = workspace:FindFirstChild(fname)
             if folder then
                 local directCount = 0
@@ -1252,7 +1271,7 @@ local function updateESP()
                         for _, o in ipairs(descs) do
                             if o:IsA("Model") then
                                 checked = checked + 1
-                                if checked > 600 then break end
+                                if checked > 1500 then break end
                                 scanModel(o)
                             end
                         end
@@ -1265,13 +1284,58 @@ local function updateESP()
     for model in pairs(espTracked) do
         if not alive[model] then dead[#dead + 1] = model end
     end
+    -- เส้นนำทางจากกลางล่างจอไปหาเป้า (เห็นทั้งแมพ)
+    local cam = workspace.CurrentCamera
+    if espTracersOn and cam and type(Drawing) == "table" and type(Drawing.new) == "function" then
+        local scr = cam.ViewportSize
+        for model, entry in pairs(espTracked) do
+            local hrp2 = model:FindFirstChild("HumanoidRootPart")
+            if hrp2 then
+                local okP, sp = pcall(function() return cam:WorldToViewportPoint(hrp2.Position) end)
+                if okP and sp and sp.Z > 0 and entry.box then
+                    local line = espTracers[model]
+                    if not line then
+                        local okL, obj = pcall(function() return Drawing.new("Line") end)
+                        if okL and obj then
+                            pcall(function()
+                                obj.Thickness = 1.6
+                                obj.Transparency = 0.45
+                            end)
+                            line = obj
+                            espTracers[model] = obj
+                        end
+                    end
+                    if line then
+                        pcall(function()
+                            line.Color = entry.box.Color3
+                            line.From = Vector2.new(scr.X * 0.5, scr.Y)
+                            line.To = Vector2.new(sp.X, sp.Y)
+                            line.Visible = true
+                        end)
+                    end
+                else
+                    local line = espTracers[model]
+                    if line then pcall(function() line.Visible = false end) end
+                end
+            end
+        end
+    elseif next(espTracers) ~= nil then
+        for model, line in pairs(espTracers) do
+            pcall(function() line:Remove() end)
+            espTracers[model] = nil
+        end
+    end
+
     for _, model in ipairs(dead) do
         local entry = espTracked[model]
         if entry then
             if entry.box then pcall(function() entry.box:Destroy() end) end
+            if entry.outline then pcall(function() entry.outline:Destroy() end) end
             if entry.gui then pcall(function() entry.gui:Destroy() end) end
         end
         espTracked[model] = nil
+        local line = espTracers[model]
+        if line then pcall(function() line:Remove() end) espTracers[model] = nil end
     end
 end
 
@@ -4228,6 +4292,15 @@ espSec:toggle({name = "Enemy ESP (ม็อบ)", flag = "esp_enemy", callback =
 end})
 espSec:toggle({name = "Show Labels (ชื่อ/HP/ระยะ + Lv/Bounty)", flag = "esp_labels", default = true, callback = function(state)
     showESPLabels = state
+end})
+espSec:toggle({name = "ESP Tracer (เส้นนำทาง)", flag = "esp_tracer", callback = function(state)
+    espTracersOn = state
+    if not state then
+        for model, line in pairs(espTracers) do
+            pcall(function() line:Remove() end)
+            espTracers[model] = nil
+        end
+    end
 end})
 
 -- ============================================================
