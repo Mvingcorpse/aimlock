@@ -45,6 +45,9 @@ local enemyESP = false
 local showESPLabels = true
 local espTracersOn = false
 local espTracers = {}
+local esp2DOn = true
+local esp2DGui = nil
+local esp2DFrames = {}
 local autoBounty = false
 
 local macroRecording = false
@@ -1139,6 +1142,12 @@ local function clearESP()
         pcall(function() line:Remove() end)
         espTracers[model] = nil
     end
+    for model, f in pairs(esp2DFrames) do
+        for _, obj in pairs(f) do
+            if typeof(obj) == "Instance" then pcall(function() obj:Destroy() end) end
+        end
+        esp2DFrames[model] = nil
+    end
 end
 
 local function ensureESP(model, hrp, color, isPlayer, playerObj)
@@ -1150,7 +1159,7 @@ local function ensureESP(model, hrp, color, isPlayer, playerObj)
         box.Name = "BFCloneESPBox"
         box.Adornee = model
         box.Color3 = color
-        box.Transparency = 0.78
+        box.Transparency = esp2DOn and 1 or 0.78
         box.AlwaysOnTop = true
         pcall(function() box.Thickness = 1 end)
         box.Parent = model
@@ -1161,7 +1170,7 @@ local function ensureESP(model, hrp, color, isPlayer, playerObj)
         outline.Color3 = color
         outline.LineThickness = 0.3
         outline.SurfaceTransparency = 1
-        outline.Transparency = 0.1
+        outline.Transparency = esp2DOn and 1 or 0.1
         pcall(function() outline.AlwaysOnTop = true end)
         outline.Parent = model
 
@@ -1169,7 +1178,11 @@ local function ensureESP(model, hrp, color, isPlayer, playerObj)
         espTracked[model] = entry
     else
         entry.box.Color3 = color
-        if entry.outline then entry.outline.Color3 = color end
+        entry.box.Transparency = esp2DOn and 1 or 0.78
+        if entry.outline then
+            entry.outline.Color3 = color
+            entry.outline.Transparency = esp2DOn and 1 or 0.1
+        end
     end
 
     if showESPLabels and hrp then
@@ -1229,6 +1242,147 @@ local function teamColor(team)
     if team == "Pirates" then return Color3.fromRGB(255, 90, 60) end
     return Color3.fromRGB(0, 220, 255)
 end
+
+-- ===== ESP 2D Box + หลอดเลือด (ลอยบนจอ) =====
+local function ensureESP2DGui()
+    if esp2DGui and esp2DGui.Parent then return esp2DGui end
+    local parent = nil
+    local okH, hui = pcall(function() return gethui() end)
+    if okH and hui then parent = hui end
+    if not parent and LP then
+        local okP, pg = pcall(function() return LP:FindFirstChild("PlayerGui") or LP:WaitForChild("PlayerGui", 3) end)
+        if okP and pg then parent = pg end
+    end
+    if not parent then return nil end
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "BFCloneESP2D"
+    sg.IgnoreGuiInset = true
+    sg.ResetOnSpawn = false
+    sg.DisplayOrder = 999
+    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    sg.Parent = parent
+    esp2DGui = sg
+    return sg
+end
+
+local function makeESP2DEntry(model, color)
+    local gui = ensureESP2DGui()
+    if not gui then return nil end
+    local f = esp2DFrames[model]
+    if f and f.box and f.box.Parent then
+        if f.stroke then f.stroke.Color = color end
+        return f
+    end
+    local box = Instance.new("Frame")
+    box.Name = "ESPBox2D"
+    box.BackgroundTransparency = 1
+    box.BorderSizePixel = 0
+    box.ZIndex = 2
+    box.Visible = false
+    box.Parent = gui
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = color
+    stroke.Thickness = 1.6
+    stroke.Transparency = 0.05
+    stroke.Parent = box
+
+    local hpBg = Instance.new("Frame")
+    hpBg.Name = "ESPHealthBg"
+    hpBg.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    hpBg.BackgroundTransparency = 0.25
+    hpBg.BorderSizePixel = 1
+    hpBg.BorderColor3 = Color3.fromRGB(0, 0, 0)
+    hpBg.ZIndex = 3
+    hpBg.Parent = gui
+
+    local hpFill = Instance.new("Frame")
+    hpFill.Name = "ESPHealthFill"
+    hpFill.BackgroundColor3 = Color3.fromRGB(60, 220, 60)
+    hpFill.BorderSizePixel = 0
+    hpFill.ZIndex = 4
+    hpFill.Parent = gui
+
+    local entry = { box = box, stroke = stroke, healthBg = hpBg, healthFill = hpFill }
+    esp2DFrames[model] = entry
+    return entry
+end
+
+local function hideESP2DEntry(f)
+    if not f then return end
+    if f.box then f.box.Visible = false end
+    if f.healthBg then f.healthBg.Visible = false end
+    if f.healthFill then f.healthFill.Visible = false end
+end
+
+local function updateESP2D()
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    if not esp2DOn then
+        for _, f in pairs(esp2DFrames) do hideESP2DEntry(f) end
+        return
+    end
+    for model, entry in pairs(espTracked) do
+        local hrp = model:FindFirstChild("HumanoidRootPart")
+        local head = model:FindFirstChild("Head")
+        local f = esp2DFrames[model]
+        if hrp and head and hrp.Parent and head.Parent then
+            if not f then
+                local col = (entry.box and entry.box.Color3) or Color3.fromRGB(255, 255, 255)
+                f = makeESP2DEntry(model, col)
+            end
+            if f then
+                local okA, topP = pcall(function() return cam:WorldToViewportPoint(head.Position + Vector3.new(0, 0.7, 0)) end)
+                local okB, botP = pcall(function() return cam:WorldToViewportPoint(hrp.Position - Vector3.new(0, 2.8, 0)) end)
+                if okA and okB and topP and botP and topP.Z > 0 and botP.Z > 0 then
+                    local h = math.abs(botP.Y - topP.Y)
+                    if h < 14 then h = 14 end
+                    local w = h * 0.5
+                    f.box.Visible = true
+                    f.box.Size = UDim2.fromOffset(w, h)
+                    f.box.Position = UDim2.fromOffset(topP.X - w * 0.5, topP.Y)
+                    if entry.box then f.stroke.Color = entry.box.Color3 end
+
+                    local hum = model:FindFirstChildOfClass("Humanoid")
+                    local ratio = 1
+                    if hum and hum.MaxHealth and hum.MaxHealth > 0 then
+                        ratio = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+                    end
+                    local barH = math.max(10, h)
+                    f.healthBg.Visible = true
+                    f.healthFill.Visible = true
+                    f.healthBg.Size = UDim2.fromOffset(3, barH)
+                    f.healthBg.Position = UDim2.fromOffset(topP.X - w * 0.5 - 6, topP.Y)
+                    f.healthFill.Size = UDim2.fromOffset(3, barH * ratio)
+                    f.healthFill.Position = UDim2.fromOffset(topP.X - w * 0.5 - 6, topP.Y + (barH - barH * ratio))
+                    f.healthFill.BackgroundColor3 = Color3.fromRGB(
+                        math.floor(255 * (1 - ratio)) + 30,
+                        math.floor(200 * ratio) + 40,
+                        50
+                    )
+                else
+                    hideESP2DEntry(f)
+                end
+            end
+        elseif f then
+            hideESP2DEntry(f)
+        end
+    end
+end
+
+local esp2DLastErrAt = 0
+RunService.RenderStepped:Connect(function()
+    if not (playerESP or enemyESP) then
+        if next(esp2DFrames) ~= nil then
+            for _, f in pairs(esp2DFrames) do hideESP2DEntry(f) end
+        end
+        return
+    end
+    local ok, err = pcall(updateESP2D)
+    if not ok and os.clock() - esp2DLastErrAt > 5 then
+        esp2DLastErrAt = os.clock()
+        warn("[aimlock by Melp] ESP 2D error: " .. tostring(err))
+    end
+end)
 
 local function updateESP()
     local alive = {}
@@ -1336,6 +1490,13 @@ local function updateESP()
         espTracked[model] = nil
         local line = espTracers[model]
         if line then pcall(function() line:Remove() end) espTracers[model] = nil end
+        local f2 = esp2DFrames[model]
+        if f2 then
+            for _, obj in pairs(f2) do
+                if typeof(obj) == "Instance" then pcall(function() obj:Destroy() end) end
+            end
+            esp2DFrames[model] = nil
+        end
     end
 end
 
@@ -4292,6 +4453,10 @@ espSec:toggle({name = "Enemy ESP (ม็อบ)", flag = "esp_enemy", callback =
 end})
 espSec:toggle({name = "Show Labels (ชื่อ/HP/ระยะ + Lv/Bounty)", flag = "esp_labels", default = true, callback = function(state)
     showESPLabels = state
+end})
+espSec:toggle({name = "ESP 2D Box + หลอดเลือด", flag = "esp_2d", default = true, callback = function(state)
+    esp2DOn = state
+    clearESP()
 end})
 espSec:toggle({name = "ESP Tracer (เส้นนำทาง)", flag = "esp_tracer", callback = function(state)
     espTracersOn = state
