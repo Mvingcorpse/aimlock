@@ -231,10 +231,10 @@ local aimbotOn = false
 local silentAimOn = false
 local silentAimMode = "FOV"
 local silentAimHeight = 0
-local silentRayHookOn = true
+local silentRayHookOn = false
 local silentRemoteHookOn = false
 local spoofOnAttackOnly = true
-local spoofWindow = 0.25
+local spoofWindow = 0.12
 local lastAttackAt = 0
 local silentPredictOn = false
 local silentPredictAmount = 0.15
@@ -717,10 +717,7 @@ local function isAttackActive()
             local okK, down = pcall(function() return uis:IsKeyDown(k) end)
             if okK and down then active = true break end
         end
-        if not active then
-            local okM, down = pcall(function() return uis:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) end)
-            if okM and down then active = true end
-        end
+        -- ไม่นับ M1 ที่กดค้าง (กัน window เปิดตลอดจน dash ไม่ออก)
     end
     if active then lastAttackAt = now end
     attackCache.active = active
@@ -4143,8 +4140,8 @@ end})
 aimSec:toggle({name = "Spoof on Attack Only", flag = "silent_attack_only", callback = function(state)
     spoofOnAttackOnly = state
 end})
-aimSec:slider({name = "Spoof Window", min = 0.1, max = 0.6, default = 0.25, interval = 0.05, suffix = "", flag = "silent_spoof_window", callback = function(v)
-    spoofWindow = math.clamp(v, 0.1, 0.6)
+aimSec:slider({name = "Spoof Window", min = 0.05, max = 0.6, default = 0.12, interval = 0.01, suffix = "", flag = "silent_spoof_window", callback = function(v)
+    spoofWindow = math.clamp(v, 0.05, 0.6)
 end})
 aimSec:toggle({name = "Ray Hook (Camera/Workspace)", flag = "silent_ray_hook", callback = function(state)
     silentRayHookOn = state
