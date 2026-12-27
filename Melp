@@ -231,7 +231,8 @@ local aimbotOn = false
 local silentAimOn = false
 local silentAimMode = "FOV"
 local silentAimHeight = 0
-local silentRayHookOn = false
+local silentRayHookOn = true
+local silentFindRayOn = false
 local silentRemoteHookOn = false
 local spoofOnAttackOnly = true
 local spoofWindow = 0.12
@@ -771,7 +772,7 @@ local function installSilentHook()
                             end
                         end
                     end
-                elseif silentRayHookOn and self == workspace
+                elseif silentFindRayOn and self == workspace
                     and (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist") then
                     local args = table.pack(...)
                     local ray = args[1]
@@ -4145,6 +4146,9 @@ aimSec:slider({name = "Spoof Window", min = 0.05, max = 0.6, default = 0.12, int
 end})
 aimSec:toggle({name = "Ray Hook (Camera/Workspace)", flag = "silent_ray_hook", callback = function(state)
     silentRayHookOn = state
+end})
+aimSec:toggle({name = "FindPartOnRay Hook", flag = "silent_find_ray", callback = function(state)
+    silentFindRayOn = state
 end})
 aimSec:toggle({name = "Remote Hook (FireServer)", flag = "silent_remote_hook", callback = function(state)
     silentRemoteHookOn = state
