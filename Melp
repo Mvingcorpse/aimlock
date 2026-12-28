@@ -778,6 +778,24 @@ local function uninstallSilentHook()
     silentCachedTarget = nil
 end
 
+-- กันยิงเข้าตัวเอง: ray ที่ spoof ต้องไม่เริ่มจากในตัวเรา และถ้าเป้าใกล้กว่าตัวเรา ให้ปล่อยผ่าน
+local function safeAimRay(origin, targetPos)
+    if not origin or not targetPos then return nil end
+    local vec = targetPos - origin
+    local mag = vec.Magnitude
+    if mag < 0.01 then return nil end
+    local unit = vec / mag
+    local myChar = LP.Character
+    local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    if not myHrp then return origin, unit end
+    local distToSelf = (myHrp.Position - origin).Magnitude
+    local skip = distToSelf + 3
+    if mag <= skip then
+        return nil
+    end
+    return origin + unit * skip, unit
+end
+
 local function isForeignCall()
     if type(checkcaller) == "function" then
         local ok, res = pcall(checkcaller)
@@ -848,10 +866,9 @@ local function installSilentHook()
                         if okR and target then
                             local livePos = getSilentAimPoint(target)
                             if livePos then
-                                local origin = self.CFrame.Position
-                                local dir = livePos - origin
-                                if dir.Magnitude > 0.01 then
-                                    return Ray.new(origin, dir.Unit * 1000)
+                                local newOrigin, dirUnit = safeAimRay(self.CFrame.Position, livePos)
+                                if newOrigin and dirUnit then
+                                    return Ray.new(newOrigin, dirUnit * 1000)
                                 end
                             end
                         end
@@ -865,9 +882,9 @@ local function installSilentHook()
                         if okR and target then
                             local livePos = getSilentAimPoint(target)
                             if livePos then
-                                local dir = livePos - ray.Origin
-                                if dir.Magnitude > 0.01 then
-                                    args[1] = Ray.new(ray.Origin, dir.Unit * 1000)
+                                local newOrigin, dirUnit = safeAimRay(ray.Origin, livePos)
+                                if newOrigin and dirUnit then
+                                    args[1] = Ray.new(newOrigin, dirUnit * 1000)
                                     return oldNamecall(self, table.unpack(args, 1, args.n))
                                 end
                             end
@@ -883,7 +900,7 @@ local function installSilentHook()
                             local changed = false
                             for i = 1, args.n do
                                 local a = args[i]
-                                if typeof(a) == "Vector3" and (a - hrp.Position).Magnitude > 20 then
+                                if typeof(a) == "Vector3" and a.Magnitude >= 15 and (a - livePos).Magnitude <= 30 then
                                     args[i] = livePos
                                     changed = true
                                 end
@@ -914,6 +931,12 @@ local function installSilentHook()
                 if okR and target then
                     local livePos, liveScreen, livePart = getSilentAimPoint(target)
                     if livePos then
+                        if key == "Hit" or key == "UnitRay" then
+                            local camNow0 = workspace.CurrentCamera
+                            if camNow0 and not safeAimRay(camNow0.CFrame.Position, livePos) then
+                                return old(self, key)
+                            end
+                        end
                         if key == "Target" and livePart then
                             return livePart
                         elseif key == "Hit" then
@@ -925,9 +948,9 @@ local function installSilentHook()
                         elseif key == "UnitRay" then
                             local camNow = workspace.CurrentCamera
                             if camNow then
-                                local dir = livePos - camNow.CFrame.Position
-                                if dir.Magnitude > 0.01 then
-                                    return Ray.new(camNow.CFrame.Position, dir.Unit * 1000)
+                                local newOrigin, dirUnit = safeAimRay(camNow.CFrame.Position, livePos)
+                                if newOrigin and dirUnit then
+                                    return Ray.new(newOrigin, dirUnit * 1000)
                                 end
                             end
                         elseif key == "X" and liveScreen then
@@ -1857,7 +1880,126 @@ getgenv().library = {
     config_holder = nil,
     watermark_outline = nil,
 }
+
 local library = getgenv().library
+
+-- ===== ระบบเซฟ/โหลดค่าตั้ง (คงค่าเดิมเวลาออกแล้วเข้าใหม่) =====
+local CONFIG_DIR = "aimlock_by_melp"
+local CONFIG_FILE = CONFIG_DIR .. "/config.json"
+local lastSavedBlob = nil
+local configStatusLabel = nil
+local autoSaveConfig = true
+
+local function configNotify(msg)
+    if configStatusLabel then pcall(setLabel, configStatusLabel, msg) end
+    pcall(function() print("[aimlock by Melp] " .. msg) end)
+end
+
+local function ensureConfigDir()
+    if type(isfolder) ~= "function" or type(makefolder) ~= "function" then return false end
+    local ok = pcall(function()
+        if not isfolder(CONFIG_DIR) then makefolder(CONFIG_DIR) end
+    end)
+    return ok
+end
+
+local function encodeFlags()
+    local out = {}
+    for name, value in pairs(library.flags) do
+        local t = type(value)
+        if t == "boolean" or t == "number" or t == "string" then
+            out[name] = value
+        elseif t == "table" and (value.key ~= nil or value.mode ~= nil) then
+            out[name] = { __keybind = true, key = value.key, mode = value.mode, active = value.active }
+        end
+    end
+    return out
+end
+
+local function saveConfig(quiet)
+    if type(writefile) ~= "function" then
+        if not quiet then configNotify("เซฟไม่ได้: executor ไม่มี writefile") end
+        return false
+    end
+    if not ensureConfigDir() then
+        if not quiet then configNotify("เซฟไม่ได้: สร้างโฟลเดอร์ไม่ได้") end
+        return false
+    end
+    local okEnc, blob = pcall(function()
+        return game:GetService("HttpService"):JSONEncode(encodeFlags())
+    end)
+    if not okEnc or type(blob) ~= "string" then
+        if not quiet then configNotify("เซฟไม่ได้: encode พลาด") end
+        return false
+    end
+    local okW = pcall(writefile, CONFIG_FILE, blob)
+    if okW then
+        lastSavedBlob = blob
+        if not quiet then configNotify("บันทึกค่าตั้งแล้ว") end
+    elseif not quiet then
+        configNotify("เซฟไม่ได้: writefile error")
+    end
+    return okW
+end
+
+local function loadConfig(quiet)
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        if not quiet then configNotify("โหลดไม่ได้: executor ไม่มี readfile") end
+        return 0
+    end
+    local okI, has = pcall(isfile, CONFIG_FILE)
+    if not okI or not has then
+        if not quiet then configNotify("ยังไม่มีไฟล์ค่าตั้ง (จะสร้างให้อัตโนมัติ)") end
+        return 0
+    end
+    local okR, raw = pcall(readfile, CONFIG_FILE)
+    if not okR or type(raw) ~= "string" or #raw == 0 then
+        if not quiet then configNotify("โหลดไม่ได้: อ่านไฟล์พลาด") end
+        return 0
+    end
+    local okD, data = pcall(function()
+        return game:GetService("HttpService"):JSONDecode(raw)
+    end)
+    if not okD or type(data) ~= "table" then
+        if not quiet then configNotify("โหลดไม่ได้: ไฟล์เสียหาย") end
+        return 0
+    end
+    local applied = 0
+    for name, value in pairs(data) do
+        local setter = library.config_flags[name]
+        if type(setter) == "function" then
+            local okS = pcall(function()
+                if type(value) == "table" and value.__keybind then
+                    setter({ key = value.key, mode = value.mode, active = value.active })
+                elseif type(value) == "table" then
+                    return
+                else
+                    setter(value)
+                end
+            end)
+            if okS then applied = applied + 1 end
+        end
+    end
+    lastSavedBlob = raw
+    if not quiet then configNotify("โหลดค่าตั้งแล้ว " .. applied .. " รายการ") end
+    return applied
+end
+
+-- อัตโนมัติ: ถ้ามีการเปลี่ยนค่า ให้เซฟเองทุก 4 วิ
+task.spawn(function()
+    while true do
+        task.wait(4)
+        if autoSaveConfig and type(writefile) == "function" then
+            local okEnc, blob = pcall(function()
+                return game:GetService("HttpService"):JSONEncode(encodeFlags())
+            end)
+            if okEnc and type(blob) == "string" and blob ~= lastSavedBlob then
+                pcall(saveConfig, true)
+            end
+        end
+    end
+end)
+
 library.__index = library
 getgenv().melpflags = library.flags
 
@@ -4288,6 +4430,7 @@ local function syncBody()
 end
 
 local function unload()
+    pcall(saveConfig, true)
     loaded = false
     autoBounty = false
     playerESP = false
@@ -4386,6 +4529,66 @@ local function addStatRowTo(section, name, value, green)
     l2.Parent = row
 end
 
+-- ===== เสียงกดปุ่ม GUI =====
+local uiSoundOn = true
+local uiSoundVolume = 0.4
+local clickSound = nil
+local clickHooked = {}
+
+local function ensureClickSound()
+    if clickSound and clickSound.Parent then return clickSound end
+    local parent = nil
+    local okS, ss = pcall(function() return game:GetService("SoundService") end)
+    if okS and ss then parent = ss end
+    if not parent then return nil end
+    local s = Instance.new("Sound")
+    s.Name = "MelpUIClick"
+    s.SoundId = "rbxasset://sounds/clickfast.wav"
+    s.Volume = uiSoundVolume
+    s.Parent = parent
+    clickSound = s
+    return s
+end
+
+local function playClickSound()
+    if not uiSoundOn then return end
+    local s = ensureClickSound()
+    if not s then return end
+    pcall(function()
+        s.Volume = uiSoundVolume
+        if s.IsPlaying then
+            s.TimePosition = 0
+        else
+            s:Play()
+        end
+    end)
+end
+
+local function hookClickSounds(root)
+    if not root then return end
+    local function wire(obj)
+        if not obj then return end
+        if obj:IsA("TextButton") or obj:IsA("ImageButton") then
+            if clickHooked[obj] then return end
+            clickHooked[obj] = true
+            pcall(function()
+                obj.InputBegan:Connect(function(input)
+                    if input.UserInputType == Enum.UserInputType.MouseButton1
+                        or input.UserInputType == Enum.UserInputType.Touch then
+                        playClickSound()
+                    end
+                end)
+            end)
+        end
+    end
+    for _, d in ipairs(root:GetDescendants()) do wire(d) end
+    pcall(function()
+        root.DescendantAdded:Connect(function(d)
+            task.defer(wire, d)
+        end)
+    end)
+end
+
 -- ===== HUD: FPS + PING มุมขวาบน =====
 local hudStatsOn = true
 local hudGui = nil
@@ -4395,6 +4598,39 @@ local hudFpsMark = os.clock()
 local hudFps = 0
 local hudPing = 0
 local hudLastErrAt = 0
+
+local hudFrame = nil
+local hudFpsVal = nil
+local hudPingVal = nil
+local hudStroke = nil
+
+local function makeHudRow(parent, y, labelText, textSize)
+    local name = Instance.new("TextLabel")
+    name.Name = labelText
+    name.BackgroundTransparency = 1
+    name.Position = UDim2.fromOffset(12, y)
+    name.Size = UDim2.fromOffset(64, 18)
+    name.Font = Enum.Font.Gotham
+    name.TextSize = textSize or 13
+    name.TextColor3 = Color3.fromRGB(205, 205, 205)
+    name.TextXAlignment = Enum.TextXAlignment.Left
+    name.Text = labelText
+    name.Parent = parent
+
+    local val = Instance.new("TextLabel")
+    val.Name = labelText .. "Value"
+    val.AnchorPoint = Vector2.new(1, 0)
+    val.Position = UDim2.new(1, -12, 0, y)
+    val.Size = UDim2.fromOffset(84, 18)
+    val.BackgroundTransparency = 1
+    val.Font = Enum.Font.GothamBold
+    val.TextSize = 15
+    val.TextColor3 = Color3.fromRGB(255, 255, 255)
+    val.TextXAlignment = Enum.TextXAlignment.Right
+    val.Text = "--"
+    val.Parent = parent
+    return val
+end
 
 local function ensureHudGui()
     if hudGui and hudGui.Parent then return hudGui end
@@ -4406,45 +4642,79 @@ local function ensureHudGui()
         if okP and pg then parent = pg end
     end
     if not parent then return nil end
+
     local sg = Instance.new("ScreenGui")
     sg.Name = "BFCloneHUD"
     sg.IgnoreGuiInset = true
     sg.ResetOnSpawn = false
     sg.DisplayOrder = 1000
     sg.Parent = parent
-    local lbl = Instance.new("TextLabel")
-    lbl.Name = "Stats"
-    lbl.AnchorPoint = Vector2.new(1, 0)
-    lbl.Position = UDim2.new(1, -14, 0, 12)
-    lbl.Size = UDim2.fromOffset(200, 44)
-    lbl.BackgroundTransparency = 1
-    lbl.Font = Enum.Font.GothamBold
-    lbl.TextSize = 16
-    lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
-    lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-    lbl.TextStrokeTransparency = 0
-    lbl.TextXAlignment = Enum.TextXAlignment.Right
-    lbl.TextYAlignment = Enum.TextYAlignment.Top
-    lbl.RichText = true
-    lbl.Text = ""
-    lbl.Parent = sg
+
+    local frame = Instance.new("Frame")
+    frame.Name = "StatsPanel"
+    frame.AnchorPoint = Vector2.new(1, 0)
+    frame.Position = UDim2.new(1, -14, 0, 12)
+    frame.Size = UDim2.fromOffset(168, 60)
+    frame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    frame.BackgroundTransparency = 0.35
+    frame.BorderSizePixel = 0
+    frame.Parent = sg
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = frame
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(255, 255, 255)
+    stroke.Thickness = 1
+    stroke.Transparency = 0.72
+    stroke.Parent = frame
+
+    local accent = Instance.new("Frame")
+    accent.Name = "Accent"
+    accent.Size = UDim2.new(0, 3, 1, -14)
+    accent.Position = UDim2.fromOffset(0, 7)
+    accent.BackgroundColor3 = Color3.fromRGB(76, 217, 100)
+    accent.BorderSizePixel = 0
+    accent.Parent = frame
+    local accentCorner = Instance.new("UICorner")
+    accentCorner.CornerRadius = UDim.new(0, 2)
+    accentCorner.Parent = accent
+
+    hudFpsVal = makeHudRow(frame, 8, "FPS", 13)
+    hudPingVal = makeHudRow(frame, 31, "PING", 13)
+
     hudGui = sg
-    hudLabel = lbl
+    hudFrame = frame
+    hudStroke = stroke
+    hudLabel = frame
     return sg
 end
 
-local function hudColor(v, goodAt, okAt)
-    if v >= goodAt then return "#4CD964" end
-    if v >= okAt then return "#FFD84D" end
-    return "#FF5A5A"
+local function hudValueColor(v, goodAt, okAt)
+    if v >= goodAt then return Color3.fromRGB(76, 217, 100) end
+    if v >= okAt then return Color3.fromRGB(255, 216, 77) end
+    return Color3.fromRGB(255, 90, 90)
 end
 
 local function updateHudText()
-    if not hudLabel then return end
-    local fCol = hudColor(hudFps, 50, 30)
-    local pCol = hudPing > 0 and hudColor(200 - math.min(hudPing, 200), 120, 50) or "#FFFFFF"
-    local pingText = hudPing > 0 and tostring(hudPing) or "--"
-    hudLabel.Text = string.format('FPS <font color="%s">%d</font>\nPING <font color="%s">%s</font> ms', fCol, hudFps, pCol, pingText)
+    if not hudFpsVal or not hudPingVal then return end
+    hudFpsVal.Text = tostring(hudFps)
+    hudFpsVal.TextColor3 = hudValueColor(hudFps, 50, 30)
+
+    if hudPing > 0 then
+        hudPingVal.Text = tostring(hudPing) .. " ms"
+        if hudPing <= 80 then
+            hudPingVal.TextColor3 = Color3.fromRGB(76, 217, 100)
+        elseif hudPing <= 150 then
+            hudPingVal.TextColor3 = Color3.fromRGB(255, 216, 77)
+        else
+            hudPingVal.TextColor3 = Color3.fromRGB(255, 90, 90)
+        end
+    else
+        hudPingVal.Text = "--"
+        hudPingVal.TextColor3 = Color3.fromRGB(255, 255, 255)
+    end
 end
 
 local function readPing()
@@ -4629,6 +4899,33 @@ utilSec:toggle({name = "FPS / Ping Counter (ขวาบน)", flag = "hud_stats
     elseif hudLabel then
         pcall(function() hudLabel.Visible = false end)
     end
+end})
+utilSec:toggle({name = "UI Click Sound", flag = "ui_click_sound", default = true, callback = function(state)
+    uiSoundOn = state
+    if state then playClickSound() end
+end})
+utilSec:slider({name = "Click Volume", min = 0, max = 1, default = 0.4, interval = 0.05, suffix = "", flag = "ui_click_volume", callback = function(v)
+    uiSoundVolume = math.clamp(v, 0, 1)
+    if clickSound then pcall(function() clickSound.Volume = uiSoundVolume end) end
+end})
+configStatusLabel = addLabelTo(utilSec, "Config: -", CL_TEAL, 13)
+utilSec:button({name = "Save Config", callback = function()
+    saveConfig(false)
+end})
+utilSec:button({name = "Load Config", callback = function()
+    loadConfig(false)
+end})
+utilSec:button({name = "Reset Config", callback = function()
+    if type(delfile) == "function" then
+        pcall(delfile, CONFIG_FILE)
+        lastSavedBlob = nil
+        configNotify("ลบค่าตั้งแล้ว — รีสคริปต์เพื่อกลับค่าเริ่มต้น")
+    else
+        configNotify("executor ไม่มี delfile")
+    end
+end})
+utilSec:toggle({name = "Auto Save Config", flag = "auto_save_config", default = true, callback = function(state)
+    autoSaveConfig = state
 end})
 utilSec:toggle({name = "Auto Skills", flag = "auto_skills", callback = function(state)
     autoSkillsOn = state
@@ -4893,4 +5190,17 @@ end)
 -- เริ่มต้น
 -- ============================================================
 -- เปิดหน้า Combat อยู่แล้ว (สร้างแท็บ Combat เป็นแท็บแรก)
+-- โหลดค่าตั้งที่เคยเซฟไว้ (ให้เหมือนเดิมทุกครั้งที่เข้า)
+pcall(function() hookClickSounds(library.gui) end)
+
+task.defer(function()
+    task.wait(1)
+    local okL, applied = pcall(loadConfig, true)
+    if okL and type(applied) == "number" and applied > 0 then
+        pcall(function() setLabel(configStatusLabel, "Config: โหลดแล้ว " .. applied .. " รายการ") end)
+        pcall(function() print("[aimlock by Melp] โหลดค่าตั้งเดิมแล้ว " .. applied .. " รายการ") end)
+    else
+        pcall(function() setLabel(configStatusLabel, "Config: ใช้ค่าเริ่มต้น") end)
+    end
+end)
 print("[aimlock by Melp] โหลดแล้ว (GUI: Melp Library) - GUI Key: RightShift")
