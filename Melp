@@ -45,6 +45,8 @@ local enemyESP = false
 local showESPLabels = true
 local espTracersOn = false
 local espTracers = {}
+local ignoreAllies = true
+local ignoreFriends = false
 local esp2DOn = true
 local esp2DGui = nil
 local esp2DFrames = {}
@@ -126,6 +128,80 @@ local function getTeam(player)
     if okC and tc then return tc.Name end
     return "?"
 end
+
+-- ===== Ally detection (Team / Crew / Alliance module ของเกม) =====
+local allyFn = nil
+local allyProbeDone = false
+local allyCache = {}
+
+local function discoverAllyFn(report)
+    local out = {}
+    local okRS, RS = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okRS and RS then
+        local okD, descs = pcall(function() return RS:GetDescendants() end)
+        if okD and descs then
+            for _, d in ipairs(descs) do
+                if d:IsA("ModuleScript") and string.find(string.lower(d.Name), "ally") then
+                    out[#out + 1] = d:GetFullName()
+                    local okR, mod = pcall(function() return require(d) end)
+                    if okR and mod then
+                        if type(mod) == "table" then
+                            for _, k in ipairs({ "getIfAllied", "GetIfAllied", "isAllied", "IsAllied" }) do
+                                if type(mod[k]) == "function" then
+                                    allyFn = mod[k]
+                                    if report then print("[aimlock by Melp] ally fn:", d:GetFullName() .. "." .. k) end
+                                    return
+                                end
+                            end
+                        elseif type(mod) == "function" then
+                            allyFn = mod
+                            if report then print("[aimlock by Melp] ally fn:", d:GetFullName()) end
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if report then
+        print("[aimlock by Melp] ally modules found:", #out)
+        for _, n in ipairs(out) do print("   -", n) end
+        if not allyFn then print("[aimlock by Melp] ไม่พบฟังก์ชัน alliance -> ใช้ Team เท่านั้น") end
+    end
+end
+
+local function isAllyPlayer(p)
+    if not p or p == LP then return false end
+    if not (ignoreAllies or ignoreFriends) then return false end
+    local now = os.clock()
+    local c = allyCache[p]
+    if c and (now - c.at) < 1.5 then return c.allied end
+    local allied = false
+    if ignoreAllies then
+        local myTeam = getTeam(LP)
+        local t = getTeam(p)
+        if myTeam ~= "?" and t ~= "?" and t == myTeam then allied = true end
+        if not allied and allyFn then
+            local okA, res = pcall(allyFn, LP, p)
+            if okA and res == true then allied = true end
+        end
+    end
+    if not allied and ignoreFriends then
+        local okF, resF = pcall(function() return p:IsFriendsWith(LP.UserId) end)
+        if okF and resF then allied = true end
+    end
+    allyCache[p] = { at = now, allied = allied }
+    return allied
+end
+
+-- ค้นหา alliance module ของเกมแบบเบื้องหลัง (ไม่บล็อก hook)
+task.spawn(function()
+    task.wait(2)
+    if not allyProbeDone then
+        allyProbeDone = true
+        pcall(discoverAllyFn, false)
+    end
+end)
 local function getBounty(player)
     local ok, data = pcall(function() return player.Data end)
     if not ok or not data then return 0 end
@@ -390,6 +466,7 @@ local function scanAimTarget(opts)
     local function consider(model, isPlayer, playerObj)
         if not model or seen[model] then return end
         if isSelfModel(model) then return end
+        if isPlayer and playerObj and isAllyPlayer(playerObj) then return end
         local mhum = getModelHumanoid(model)
         if not mhum or mhum.Health <= 0 then return end
         local part = model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart")
@@ -555,6 +632,7 @@ local function validateSilentTarget(c)
     local part = c.model:FindFirstChild("HumanoidRootPart") or c.part
     if not part or not part.Parent then return nil end
     if LP.Character and part:IsDescendantOf(LP.Character) then return nil end
+    if c.isPlayer and c.player and isAllyPlayer(c.player) then return nil end
     local dist = (part.Position - hrp.Position).Magnitude
     if dist > aimRange then return nil end
     if silentAimMode ~= "Distance" then
@@ -578,6 +656,7 @@ local function resolveSilentTarget()
             local isP = hp ~= nil
             local typeOk = (isP and (aimTargetMode == "Player" or aimTargetMode == "Both"))
                 or (not isP and (aimTargetMode == "Mob" or aimTargetMode == "Both"))
+            if typeOk and isP and isAllyPlayer(hp) then typeOk = false end
             if typeOk then
                 local synthetic = {
                     model = hovered,
@@ -4307,6 +4386,118 @@ local function addStatRowTo(section, name, value, green)
     l2.Parent = row
 end
 
+-- ===== HUD: FPS + PING มุมขวาบน =====
+local hudStatsOn = true
+local hudGui = nil
+local hudLabel = nil
+local hudFrames = 0
+local hudFpsMark = os.clock()
+local hudFps = 0
+local hudPing = 0
+local hudLastErrAt = 0
+
+local function ensureHudGui()
+    if hudGui and hudGui.Parent then return hudGui end
+    local parent = nil
+    local okH, hui = pcall(function() return gethui() end)
+    if okH and hui then parent = hui end
+    if not parent and LP then
+        local okP, pg = pcall(function() return LP:FindFirstChild("PlayerGui") or LP:WaitForChild("PlayerGui", 3) end)
+        if okP and pg then parent = pg end
+    end
+    if not parent then return nil end
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "BFCloneHUD"
+    sg.IgnoreGuiInset = true
+    sg.ResetOnSpawn = false
+    sg.DisplayOrder = 1000
+    sg.Parent = parent
+    local lbl = Instance.new("TextLabel")
+    lbl.Name = "Stats"
+    lbl.AnchorPoint = Vector2.new(1, 0)
+    lbl.Position = UDim2.new(1, -14, 0, 12)
+    lbl.Size = UDim2.fromOffset(200, 44)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 16
+    lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+    lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    lbl.TextStrokeTransparency = 0
+    lbl.TextXAlignment = Enum.TextXAlignment.Right
+    lbl.TextYAlignment = Enum.TextYAlignment.Top
+    lbl.RichText = true
+    lbl.Text = ""
+    lbl.Parent = sg
+    hudGui = sg
+    hudLabel = lbl
+    return sg
+end
+
+local function hudColor(v, goodAt, okAt)
+    if v >= goodAt then return "#4CD964" end
+    if v >= okAt then return "#FFD84D" end
+    return "#FF5A5A"
+end
+
+local function updateHudText()
+    if not hudLabel then return end
+    local fCol = hudColor(hudFps, 50, 30)
+    local pCol = hudPing > 0 and hudColor(200 - math.min(hudPing, 200), 120, 50) or "#FFFFFF"
+    local pingText = hudPing > 0 and tostring(hudPing) or "--"
+    hudLabel.Text = string.format('FPS <font color="%s">%d</font>\nPING <font color="%s">%s</font> ms', fCol, hudFps, pCol, pingText)
+end
+
+local function readPing()
+    local okS, stats = pcall(function() return game:GetService("Stats") end)
+    if okS and stats then
+        local okP, item = pcall(function() return stats.Network.ServerStatsItem["Data Ping"] end)
+        if okP and item then
+            local okV, v = pcall(function() return item:GetValue() end)
+            if okV and type(v) == "number" then
+                hudPing = math.floor(v)
+                return
+            end
+        end
+    end
+end
+
+RunService.RenderStepped:Connect(function()
+    if not hudStatsOn then return end
+    hudFrames = hudFrames + 1
+    local now = os.clock()
+    if now - hudFpsMark >= 1 then
+        hudFps = math.floor(hudFrames / (now - hudFpsMark) + 0.5)
+        hudFrames = 0
+        hudFpsMark = now
+        local ok, err = pcall(function()
+            ensureHudGui()
+            readPing()
+            updateHudText()
+        end)
+        if not ok and now - hudLastErrAt > 5 then
+            hudLastErrAt = now
+            warn("[aimlock by Melp] HUD error: " .. tostring(err))
+        end
+    end
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(1)
+        if hudStatsOn then
+            pcall(function()
+                if ensureHudGui() and hudLabel then
+                    hudLabel.Visible = true
+                    readPing()
+                    updateHudText()
+                end
+            end)
+        elseif hudLabel then
+            pcall(function() hudLabel.Visible = false end)
+        end
+    end
+end)
+
 -- ============================================================
 -- หน้า Combat (เปิดมาหน้านี้ ถ้าสร้างแท็บแรก)
 -- ============================================================
@@ -4346,6 +4537,31 @@ end})
 aimSec:dropdown({name = "Aim Target", flag = "aim_target_mode", items = {"Player", "Mob", "Both"}, default = aimTargetMode, callback = function(v)
     aimTargetMode = v
     aimTargetModel = nil
+end})
+aimSec:toggle({name = "Ignore Allies (Team/Crew)", flag = "ignore_allies", default = true, callback = function(state)
+    ignoreAllies = state
+    allyCache = {}
+    if state and not allyProbeDone then
+        allyProbeDone = true
+        task.spawn(discoverAllyFn, false)
+    end
+end})
+aimSec:toggle({name = "Ignore Friends (Roblox)", flag = "ignore_friends", callback = function(state)
+    ignoreFriends = state
+    allyCache = {}
+end})
+aimSec:toggle({name = "Debug: Ally Probe", flag = "ally_probe", callback = function(state)
+    if state then
+        task.spawn(function()
+            discoverAllyFn(true)
+            print("[aimlock by Melp] my team:", getTeam(LP))
+            for _, pl in ipairs(Players:GetPlayers()) do
+                if pl ~= LP then
+                    print("   player:", pl.Name, "team:", getTeam(pl), "ally?:", tostring(isAllyPlayer(pl)))
+                end
+            end
+        end)
+    end
 end})
 aimSec:toggle({name = "FOV Circle", flag = "fov_circle", callback = function(state)
     fovCircleOn = state
@@ -4405,6 +4621,14 @@ end})
 utilSec:toggle({name = "Teleport Behide Target", flag = "teleport_behide", callback = function(state)
     teleportBehideOn = state
     if state and silentCachedTarget then teleportBehindTarget(silentCachedTarget) end
+end})
+utilSec:toggle({name = "FPS / Ping Counter (ขวาบน)", flag = "hud_stats", default = true, callback = function(state)
+    hudStatsOn = state
+    if state then
+        pcall(function() if ensureHudGui() and hudLabel then hudLabel.Visible = true end end)
+    elseif hudLabel then
+        pcall(function() hudLabel.Visible = false end)
+    end
 end})
 utilSec:toggle({name = "Auto Skills", flag = "auto_skills", callback = function(state)
     autoSkillsOn = state
